@@ -21,7 +21,7 @@ size_t BigInt::bitLength() const noexcept {
     if (signed_len_ == 0) return 0;
     size_t len = abs_len();
     const uint64_t* p = limbs();
-    return (len - 1) * 64 + static_cast<size_t>(64 - __builtin_clzll(p[len - 1]));
+    return (len - 1) * 64 + static_cast<size_t>(64 - detail::clz64(p[len - 1]));
 }
 
 size_t BigInt::popcount() const noexcept {
@@ -30,7 +30,7 @@ size_t BigInt::popcount() const noexcept {
     const uint64_t* p = limbs();
     size_t total = 0;
     for (size_t i = 0; i < len; ++i) {
-        total += static_cast<size_t>(__builtin_popcountll(p[i]));
+        total += static_cast<size_t>(detail::popcount64(p[i]));
     }
     return total;
 }
@@ -44,7 +44,7 @@ size_t BigInt::trailingZeros() const noexcept {
         if (p[i] == 0) {
             tz += 64;
         } else {
-            tz += static_cast<size_t>(__builtin_ctzll(p[i]));
+            tz += static_cast<size_t>(detail::ctz64(p[i]));
             break;
         }
     }
@@ -88,9 +88,7 @@ BigInt BigInt::bit_and_slow(const BigInt& lhs, const BigInt& rhs) {
     }
     uint64_t carry = 1;
     for (size_t i = 0; i < max_len; ++i) {
-        uint128_t sum = static_cast<uint128_t>(~words[i]) + carry;
-        words[i] = static_cast<uint64_t>(sum);
-        carry = static_cast<uint64_t>(sum >> 64);
+        words[i] = detail::add_u64(~words[i], 0ULL, carry, carry);
     }
     size_t out_len = max_len;
     if (carry != 0) words[out_len++] = carry;
@@ -123,9 +121,7 @@ BigInt BigInt::bit_or_slow(const BigInt& lhs, const BigInt& rhs) {
     }
     uint64_t carry = 1;
     for (size_t i = 0; i < max_len; ++i) {
-        uint128_t sum = static_cast<uint128_t>(~words[i]) + carry;
-        words[i] = static_cast<uint64_t>(sum);
-        carry = static_cast<uint64_t>(sum >> 64);
+        words[i] = detail::add_u64(~words[i], 0ULL, carry, carry);
     }
     size_t out_len = max_len;
     if (carry != 0) words[out_len++] = carry;
@@ -158,9 +154,7 @@ BigInt BigInt::bit_xor_slow(const BigInt& lhs, const BigInt& rhs) {
     }
     uint64_t carry = 1;
     for (size_t i = 0; i < max_len; ++i) {
-        uint128_t sum = static_cast<uint128_t>(~words[i]) + carry;
-        words[i] = static_cast<uint64_t>(sum);
-        carry = static_cast<uint64_t>(sum >> 64);
+        words[i] = detail::add_u64(~words[i], 0ULL, carry, carry);
     }
     size_t out_len = max_len;
     if (carry != 0) words[out_len++] = carry;

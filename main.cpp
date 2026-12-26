@@ -76,9 +76,7 @@ int main() {
                              bigint(100), bigdecimal("2.5"), bigint(100) + bigdecimal("2.5"));
 #endif
 
-    const char* tmp_env = std::getenv("TMPDIR");
-    std::string tmp_bin = ((tmp_env && tmp_env[0]) ? std::string(tmp_env) : std::string("/tmp/")) +
-                          "demo_bigint.bin";
+    std::string tmp_bin = bignum::detail::temp_dir_path() + "demo_bigint.bin";
     BigNumIO::writeBinaryFile(tmp_bin, a);
     bigint loaded = BigNumIO::readBigIntBinaryFile(tmp_bin);
     std::cout << "Binary file roundtrip match? " << ((loaded == a) ? "YES" : "NO") << "\n";

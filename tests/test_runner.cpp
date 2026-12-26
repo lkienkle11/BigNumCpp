@@ -81,10 +81,7 @@ BigDecimal random_bigdecimal_scaled(std::mt19937_64& rng, size_t max_bits, int64
 }
 
 std::string temp_dir_prefix() {
-    const char* tmp = std::getenv("TMPDIR");
-    std::string base = (tmp && tmp[0]) ? std::string(tmp) : std::string("/tmp");
-    if (!base.empty() && base.back() != '/') base.push_back('/');
-    return base;
+    return bignum::detail::temp_dir_path();
 }
 
 // =========================================================================
@@ -236,7 +233,7 @@ void run_parse_string_scenarios(std::mt19937_64& rng) {
 // GROUP 2: 30,000 Distinct BigInt Arithmetic & Bitwise Scenarios (All Regimes)
 // =========================================================================
 void run_bigint_all_regimes_scenarios(std::mt19937_64& rng) {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
     // Regime A & B: 1..64 bits (5,000) & 65..128 bits (5,000) verified against __int128 hardware
     for (int i = 0; i < 10000; ++i) {
         size_t max_b = (i < 5000) ? 62 : 118;

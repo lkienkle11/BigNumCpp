@@ -134,7 +134,7 @@ int64_t log10(const BigInt& n) {
         while (v >= 10ULL) { v /= 10ULL; ++d; }
         return d;
     }
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
     if (n.limbCount() == 2) {
         uint128_t v = n.toUInt128();
         int64_t d = 0;

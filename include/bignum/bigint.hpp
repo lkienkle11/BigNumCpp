@@ -1,5 +1,7 @@
 #pragma once
 
+#include "bignum/platform.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -9,37 +11,11 @@
 
 #if __cplusplus >= 201703L
 #include <string_view>
-#define BIGNUM_NODISCARD [[nodiscard]]
-#else
-#define BIGNUM_NODISCARD
-#endif
-
-#if __cplusplus >= 202002L
-#define BIGNUM_CONSTEXPR_DTOR constexpr
-#define BIGNUM_CONSTEXPR_CXX20 constexpr
-#else
-#define BIGNUM_CONSTEXPR_DTOR
-#define BIGNUM_CONSTEXPR_CXX20
-#endif
-
-#if defined(__GNUC__) || defined(__clang__)
-#define BIGNUM_FORCE_INLINE __attribute__((always_inline)) inline
-#define BIGNUM_LIKELY(x) __builtin_expect(!!(x), 1)
-#define BIGNUM_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#else
-#define BIGNUM_FORCE_INLINE inline
-#define BIGNUM_LIKELY(x) (x)
-#define BIGNUM_UNLIKELY(x) (x)
 #endif
 
 namespace bignum {
 
 class BigDecimal;
-
-#if defined(__SIZEOF_INT128__)
-__extension__ typedef __int128 int128_t;
-__extension__ typedef unsigned __int128 uint128_t;
-#endif
 
 template <typename T>
 struct is_ext_integral : std::is_integral<T> {};
@@ -52,7 +28,7 @@ struct make_ext_unsigned {
     typedef typename std::make_unsigned<T>::type type;
 };
 
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
 template <>
 struct is_ext_integral<int128_t> : std::true_type {};
 template <>
@@ -136,7 +112,7 @@ private:
         return is_inline() ? storage_.sso : storage_.heap.ptr;
     }
 
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
     BIGNUM_FORCE_INLINE uint128_t inline_mag128() const noexcept {
         return (static_cast<uint128_t>(abs_len() == 2 ? storage_.sso[1] : 0ULL) << 64) |
                storage_.sso[0];
@@ -203,7 +179,7 @@ private:
             storage_.sso[0] = static_cast<uint64_t>(mag);
             signed_len_ = neg ? -1 : 1;
         } else {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
             uint128_t mag128 = static_cast<uint128_t>(mag);
             uint64_t lo = static_cast<uint64_t>(mag128);
             uint64_t hi = static_cast<uint64_t>(mag128 >> 64);
@@ -382,7 +358,7 @@ public:
         uint64_t lo = limbs()[0];
         return (signed_len_ < 0) ? (0ULL - lo) : lo;
     }
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
     BIGNUM_NODISCARD inline int128_t toInt128() const noexcept {
         if (signed_len_ == 0) return 0;
         const uint64_t* p = limbs();
@@ -503,7 +479,7 @@ public:
             *this = rhs;
             return *this;
         }
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(is_inline() && rhs.is_inline())) {
             uint128_t a = inline_mag128();
             uint128_t b = rhs.inline_mag128();
@@ -533,7 +509,7 @@ public:
             *this = -rhs;
             return *this;
         }
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(is_inline() && rhs.is_inline())) {
             uint128_t a = inline_mag128();
             uint128_t b = rhs.inline_mag128();
@@ -606,7 +582,7 @@ public:
     friend BIGNUM_FORCE_INLINE BigInt operator+(const BigInt& lhs, const BigInt& rhs) {
         if (lhs.signed_len_ == 0) return rhs;
         if (rhs.signed_len_ == 0) return lhs;
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.is_inline() && rhs.is_inline())) {
             uint128_t a = lhs.inline_mag128();
             uint128_t b = rhs.inline_mag128();
@@ -631,7 +607,7 @@ public:
     friend BIGNUM_FORCE_INLINE BigInt operator-(const BigInt& lhs, const BigInt& rhs) {
         if (rhs.signed_len_ == 0) return lhs;
         if (lhs.signed_len_ == 0) return -rhs;
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.is_inline() && rhs.is_inline())) {
             uint128_t a = lhs.inline_mag128();
             uint128_t b = rhs.inline_mag128();
@@ -655,7 +631,7 @@ public:
 
     friend BIGNUM_FORCE_INLINE BigInt operator*(const BigInt& lhs, const BigInt& rhs) {
         if (lhs.signed_len_ == 0 || rhs.signed_len_ == 0) return BigInt();
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.abs_len() == 1 && rhs.abs_len() == 1)) {
             uint128_t prod =
                 static_cast<uint128_t>(lhs.storage_.sso[0]) *
@@ -669,7 +645,7 @@ public:
     }
 
     friend BIGNUM_FORCE_INLINE std::pair<BigInt, BigInt> divmod(const BigInt& lhs, const BigInt& rhs) {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(rhs.signed_len_ != 0 && lhs.is_inline() && rhs.is_inline())) {
             uint128_t a = lhs.signed_len_ == 0 ? 0 : lhs.inline_mag128();
             uint128_t b = rhs.inline_mag128();
@@ -683,7 +659,7 @@ public:
     }
 
     friend BIGNUM_FORCE_INLINE BigInt operator/(const BigInt& lhs, const BigInt& rhs) {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(rhs.signed_len_ != 0 && lhs.is_inline() && rhs.is_inline())) {
             uint128_t a = lhs.signed_len_ == 0 ? 0 : lhs.inline_mag128();
             uint128_t b = rhs.inline_mag128();
@@ -696,7 +672,7 @@ public:
     }
 
     friend BIGNUM_FORCE_INLINE BigInt operator%(const BigInt& lhs, const BigInt& rhs) {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(rhs.signed_len_ != 0 && lhs.is_inline() && rhs.is_inline())) {
             uint128_t a = lhs.signed_len_ == 0 ? 0 : lhs.inline_mag128();
             uint128_t b = rhs.inline_mag128();
@@ -748,7 +724,7 @@ public:
 
     // Bitwise binary operators (inline 128-bit hardware fast-paths!)
     friend inline BigInt operator&(const BigInt& lhs, const BigInt& rhs) {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.fits_signed_i126() && rhs.fits_signed_i126())) {
             return BigInt(lhs.to_signed_i128_unchecked() & rhs.to_signed_i128_unchecked());
         }
@@ -757,7 +733,7 @@ public:
     }
 
     friend inline BigInt operator|(const BigInt& lhs, const BigInt& rhs) {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.fits_signed_i126() && rhs.fits_signed_i126())) {
             return BigInt(lhs.to_signed_i128_unchecked() | rhs.to_signed_i128_unchecked());
         }
@@ -766,7 +742,7 @@ public:
     }
 
     friend inline BigInt operator^(const BigInt& lhs, const BigInt& rhs) {
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.fits_signed_i126() && rhs.fits_signed_i126())) {
             return BigInt(lhs.to_signed_i128_unchecked() ^ rhs.to_signed_i128_unchecked());
         }
@@ -777,7 +753,7 @@ public:
     friend inline BigInt operator<<(const BigInt& lhs, int64_t shift) {
         if (shift < 0) return lhs >> (-shift);
         if (lhs.signed_len_ == 0 || shift == 0) return lhs;
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.abs_len() == 1 && shift <= 64)) {
             uint128_t mag = static_cast<uint128_t>(lhs.storage_.sso[0]) << shift;
             BigInt res;
@@ -798,7 +774,7 @@ public:
     friend inline BigInt operator>>(const BigInt& lhs, int64_t shift) {
         if (shift < 0) return lhs << (-shift);
         if (lhs.signed_len_ == 0 || shift == 0) return lhs;
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
         if (BIGNUM_LIKELY(lhs.is_inline())) {
             uint128_t mag = lhs.inline_mag128();
             if (lhs.signed_len_ > 0) {
@@ -937,14 +913,19 @@ BIGNUM_FORCE_INLINE BigInt& BigInt::operator*=(T rhs) {
         }
         uint64_t scalar = static_cast<uint64_t>(mag);
         size_t len = abs_len();
-#if defined(__SIZEOF_INT128__)
         if (BIGNUM_LIKELY(len == 1)) {
-            uint128_t prod = static_cast<uint128_t>(storage_.sso[0]) * scalar;
-            set_inline_u128((signed_len_ < 0) != neg, prod);
+            uint64_t hi = 0;
+            uint64_t lo = detail::mul_u64(storage_.sso[0], scalar, hi);
+            bool res_neg = (signed_len_ < 0) != neg;
+            storage_.sso[0] = lo;
+            if (hi == 0) {
+                signed_len_ = res_neg ? -1 : 1;
+            } else {
+                storage_.sso[1] = hi;
+                signed_len_ = res_neg ? -2 : 2;
+            }
             return *this;
         }
-#endif
-        (void)len;
         *this = *this * BigInt(rhs);
         return *this;
     }

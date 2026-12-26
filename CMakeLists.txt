@@ -20,16 +20,21 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(CheckCXXCompilerFlag)
 include(CheckIPOSupported)
 
+option(BIGNUM_PORTABLE "Disable host-native ISA flags (-mcpu=native/-march=native) for portable builds" OFF)
+option(BIGNUM_NO_INT128 "Force portable 64-bit fallback path without __int128" OFF)
+
 set(BIGNUM_NATIVE_FLAGS "")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
-    check_cxx_compiler_flag("-mcpu=native" HAS_MCPU_NATIVE)
-    if(HAS_MCPU_NATIVE)
-        list(APPEND BIGNUM_NATIVE_FLAGS "-mcpu=native")
-    endif()
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
-    check_cxx_compiler_flag("-march=native" HAS_MARCH_NATIVE)
-    if(HAS_MARCH_NATIVE)
-        list(APPEND BIGNUM_NATIVE_FLAGS "-march=native")
+if(NOT MSVC AND NOT BIGNUM_PORTABLE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
+        check_cxx_compiler_flag("-mcpu=native" HAS_MCPU_NATIVE)
+        if(HAS_MCPU_NATIVE)
+            list(APPEND BIGNUM_NATIVE_FLAGS "-mcpu=native")
+        endif()
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+        check_cxx_compiler_flag("-march=native" HAS_MARCH_NATIVE)
+        if(HAS_MARCH_NATIVE)
+            list(APPEND BIGNUM_NATIVE_FLAGS "-march=native")
+        endif()
     endif()
 endif()
 
@@ -57,22 +62,30 @@ target_include_directories(bignum
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
 )
 
-target_compile_options(bignum PRIVATE
-    -O3
-    ${BIGNUM_NATIVE_FLAGS}
-    -Wall
-    -Wextra
-    -Wpedantic
-)
+if(BIGNUM_NO_INT128)
+    target_compile_definitions(bignum PUBLIC BIGNUM_NO_INT128=1)
+endif()
+
+if(WIN32)
+    target_compile_definitions(bignum PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+
+if(MSVC)
+    set(BIGNUM_WARN_FLAGS /O2 /W4 /EHsc)
+    target_compile_options(bignum PRIVATE ${BIGNUM_WARN_FLAGS})
+else()
+    set(BIGNUM_WARN_FLAGS -O3 ${BIGNUM_NATIVE_FLAGS} -Wall -Wextra)
+    target_compile_options(bignum PRIVATE ${BIGNUM_WARN_FLAGS} -Wpedantic)
+endif()
 
 add_executable(bigint_demo main.cpp)
 target_link_libraries(bigint_demo PRIVATE bignum)
-target_compile_options(bigint_demo PRIVATE -O3 ${BIGNUM_NATIVE_FLAGS} -Wall -Wextra)
+target_compile_options(bigint_demo PRIVATE ${BIGNUM_WARN_FLAGS})
 
 enable_testing()
 add_executable(bignum_tests tests/test_runner.cpp)
 target_link_libraries(bignum_tests PRIVATE bignum)
-target_compile_options(bignum_tests PRIVATE -O3 ${BIGNUM_NATIVE_FLAGS} -Wall -Wextra)
+target_compile_options(bignum_tests PRIVATE ${BIGNUM_WARN_FLAGS})
 add_test(NAME bignum_100k_suite COMMAND bignum_tests)
 
 if(BIGNUM_USE_LTO)

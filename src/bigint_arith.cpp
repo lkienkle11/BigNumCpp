@@ -17,14 +17,10 @@ void BigInt::add_magnitude(const uint64_t* a, size_t alen,
     uint64_t carry = 0;
     size_t i = 0;
     for (; i < blen; ++i) {
-        uint128_t sum = static_cast<uint128_t>(a[i]) + b[i] + carry;
-        out[i] = static_cast<uint64_t>(sum);
-        carry = static_cast<uint64_t>(sum >> 64);
+        out[i] = detail::add_u64(a[i], b[i], carry, carry);
     }
     for (; i < alen; ++i) {
-        uint128_t sum = static_cast<uint128_t>(a[i]) + carry;
-        out[i] = static_cast<uint64_t>(sum);
-        carry = static_cast<uint64_t>(sum >> 64);
+        out[i] = detail::add_u64(a[i], 0ULL, carry, carry);
     }
     if (carry != 0) {
         out[i++] = carry;
@@ -192,13 +188,11 @@ void mul_schoolbook(const uint64_t* a, size_t alen,
     std::memset(out, 0, (alen + blen) * sizeof(uint64_t));
     for (size_t i = 0; i < alen; ++i) {
         uint64_t ai = a[i];
-        uint128_t carry = 0;
+        uint64_t carry = 0;
         for (size_t j = 0; j < blen; ++j) {
-            uint128_t cur = static_cast<uint128_t>(ai) * b[j] + out[i + j] + carry;
-            out[i + j] = static_cast<uint64_t>(cur);
-            carry = cur >> 64;
+            out[i + j] = detail::mul_add2_u64(ai, b[j], out[i + j], carry, carry);
         }
-        out[i + blen] += static_cast<uint64_t>(carry);
+        out[i + blen] += carry;
     }
 }
 
@@ -211,17 +205,13 @@ void add_inplace_at(uint64_t* dst, size_t dst_len, size_t offset,
         return;
     }
     size_t limit = std::min(src_len, dst_len - offset);
-    uint128_t carry = 0;
+    uint64_t carry = 0;
     size_t i = 0;
     for (; i < limit; ++i) {
-        carry += static_cast<uint128_t>(dst[offset + i]) + src[i];
-        dst[offset + i] = static_cast<uint64_t>(carry);
-        carry >>= 64;
+        dst[offset + i] = detail::add_u64(dst[offset + i], src[i], carry, carry);
     }
     for (size_t idx = offset + i; carry != 0 && idx < dst_len; ++idx) {
-        carry += dst[idx];
-        dst[idx] = static_cast<uint64_t>(carry);
-        carry >>= 64;
+        dst[idx] = detail::add_u64(dst[idx], 0ULL, carry, carry);
     }
 }
 
@@ -260,20 +250,16 @@ size_t add_arrays(const uint64_t* a, size_t alen,
         std::swap(a, b);
         std::swap(alen, blen);
     }
-    uint128_t carry = 0;
+    uint64_t carry = 0;
     size_t i = 0;
     for (; i < blen; ++i) {
-        carry += static_cast<uint128_t>(a[i]) + b[i];
-        out[i] = static_cast<uint64_t>(carry);
-        carry >>= 64;
+        out[i] = detail::add_u64(a[i], b[i], carry, carry);
     }
     for (; i < alen; ++i) {
-        carry += a[i];
-        out[i] = static_cast<uint64_t>(carry);
-        carry >>= 64;
+        out[i] = detail::add_u64(a[i], 0ULL, carry, carry);
     }
     if (carry != 0) {
-        out[i++] = static_cast<uint64_t>(carry);
+        out[i++] = carry;
     }
     return i;
 }
@@ -359,7 +345,7 @@ void knuth_divmod_core(const uint64_t* a, size_t alen,
                        uint64_t* q, uint64_t* rem) noexcept {
     size_t n = blen;
     size_t m = alen - n;
-    int shift = __builtin_clzll(b[n - 1]);
+    int shift = detail::clz64(b[n - 1]);
 
     if (shift == 0) {
         std::memcpy(vn, b, n * sizeof(uint64_t));
@@ -388,28 +374,32 @@ void knuth_divmod_core(const uint64_t* a, size_t alen,
         uint64_t u1 = un[j + n - 1];
         uint64_t u0 = un[j + n - 2];
 
-        uint128_t num = (static_cast<uint128_t>(u2) << 64) | u1;
-        uint128_t qhat;
-        uint128_t rhat;
+        uint64_t qhat = 0;
+        uint64_t rhat = 0;
+        uint64_t rhat_hi = 0;
         if (u2 >= v1) {
             qhat = UINT64_MAX;
-            rhat = static_cast<uint128_t>(u1) + v1;
+            rhat = detail::add_u64(u1, v1, 0ULL, rhat_hi);
         } else {
-            qhat = num / v1;
-            rhat = num % v1;
+            qhat = detail::divmod_u128_u64(u2, u1, v1, rhat);
+            rhat_hi = 0;
         }
 
-        while (rhat <= UINT64_MAX &&
-               (qhat * v0) > ((rhat << 64) | static_cast<uint128_t>(u0))) {
+        while (rhat_hi == 0) {
+            uint64_t prod_hi = 0;
+            uint64_t prod_lo = detail::mul_u64(qhat, v0, prod_hi);
+            if (!(prod_hi > rhat || (prod_hi == rhat && prod_lo > u0))) {
+                break;
+            }
             --qhat;
-            rhat += v1;
+            rhat = detail::add_u64(rhat, v1, 0ULL, rhat_hi);
         }
 
-        uint128_t k = 0;
+        uint64_t k = 0;
         for (size_t i = 0; i < n; ++i) {
-            uint128_t p = qhat * vn[i] + k;
-            uint64_t p_lo = static_cast<uint64_t>(p);
-            k = p >> 64;
+            uint64_t p_hi = 0;
+            uint64_t p_lo = detail::mul_add2_u64(qhat, vn[i], k, 0ULL, p_hi);
+            k = p_hi;
             uint64_t prev = un[j + i];
             un[j + i] = prev - p_lo;
             if (prev < p_lo) {
@@ -417,19 +407,17 @@ void knuth_divmod_core(const uint64_t* a, size_t alen,
             }
         }
         bool neg_rem = (un[j + n] < k);
-        un[j + n] -= static_cast<uint64_t>(k);
+        un[j + n] -= k;
 
         if (neg_rem) {
             --qhat;
-            uint128_t c_add = 0;
+            uint64_t c_add = 0;
             for (size_t i = 0; i < n; ++i) {
-                c_add += static_cast<uint128_t>(un[j + i]) + vn[i];
-                un[j + i] = static_cast<uint64_t>(c_add);
-                c_add >>= 64;
+                un[j + i] = detail::add_u64(un[j + i], vn[i], c_add, c_add);
             }
-            un[j + n] += static_cast<uint64_t>(c_add);
+            un[j + n] += c_add;
         }
-        q[j] = static_cast<uint64_t>(qhat);
+        q[j] = qhat;
     }
 
     if (shift == 0) {
@@ -507,29 +495,23 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
         uint64_t d = b[0];
         if (alen <= 8) {
             uint64_t qbuf[8];
-            uint128_t rem = 0;
+            uint64_t rem = 0;
             for (size_t i = alen; i-- > 0;) {
-                uint128_t cur = (rem << 64) | a[i];
-                qbuf[i] = static_cast<uint64_t>(cur / d);
-                rem = cur % d;
+                qbuf[i] = detail::divmod_u128_u64(rem, a[i], d, rem);
             }
             BigInt q_res, r_res;
             q_res.assign_limbs(q_sign, qbuf, alen);
-            uint64_t r64 = static_cast<uint64_t>(rem);
-            r_res.assign_limbs(r_sign, &r64, r64 ? 1 : 0);
+            r_res.assign_limbs(r_sign, &rem, rem ? 1 : 0);
             return std::make_pair(std::move(q_res), std::move(r_res));
         }
         uint64_t* q_ptr = new uint64_t[alen];
-        uint128_t rem = 0;
+        uint64_t rem = 0;
         for (size_t i = alen; i-- > 0;) {
-            uint128_t cur = (rem << 64) | a[i];
-            q_ptr[i] = static_cast<uint64_t>(cur / d);
-            rem = cur % d;
+            q_ptr[i] = detail::divmod_u128_u64(rem, a[i], d, rem);
         }
         BigInt q_res, r_res;
         q_res.assign_owned_heap(q_sign, q_ptr, alen, alen);
-        uint64_t r64 = static_cast<uint64_t>(rem);
-        r_res.assign_limbs(r_sign, &r64, r64 ? 1 : 0);
+        r_res.assign_limbs(r_sign, &rem, rem ? 1 : 0);
         return std::make_pair(std::move(q_res), std::move(r_res));
     }
 
@@ -573,7 +555,7 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
         size_t chunk = (blen + s_pow - 1) / s_pow;
         size_t n_pad = chunk * s_pow; // >= blen, always even when s_pow >= 2
 
-        int clz = __builtin_clzll(b[blen - 1]);
+        int clz = detail::clz64(b[blen - 1]);
         size_t limb_pad = n_pad - blen; // prepend limb_pad zero limbs so B_norm has length n_pad with bit63(top)==1
         size_t b_bits_shift = limb_pad * 64 + static_cast<size_t>(clz);
         (void)b_bits_shift;
@@ -681,14 +663,12 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
                     std::memset(Q, 0xFF, h * sizeof(uint64_t));
                     // r1 = [A2, A1] - (B1 << h) + B1 = A1 + B1 (since A2 == B1)
                     // More generally: compute A_hi[0..h) + B1 into r1[0..h+1), plus (A2 - B1)*W^h
-                    uint128_t carry = 0;
+                    uint64_t carry = 0;
                     for (size_t i = 0; i < h; ++i) {
                         uint64_t a1i = (h + i < al) ? A[h + i] : 0ULL;
-                        carry += static_cast<uint128_t>(a1i) + B1[i];
-                        r1[i] = static_cast<uint64_t>(carry);
-                        carry >>= 64;
+                        r1[i] = detail::add_u64(a1i, B1[i], carry, carry);
                     }
-                    r1[h] = static_cast<uint64_t>(carry);
+                    r1[h] = carry;
                 }
 
                 std::vector<uint64_t> D(nl, 0);
@@ -718,11 +698,9 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
                     for (size_t i = 0; i < h; ++i) {
                         if (Q[i]-- != 0ULL) break;
                     }
-                    uint128_t c = 0;
+                    uint64_t c = 0;
                     for (size_t i = 0; i < nl; ++i) {
-                        c += static_cast<uint128_t>(R[i]) + B[i];
-                        R[i] = static_cast<uint64_t>(c);
-                        c >>= 64;
+                        R[i] = detail::add_u64(R[i], B[i], c, c);
                     }
                     r_top += static_cast<int64_t>(c);
                 }

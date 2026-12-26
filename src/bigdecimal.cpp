@@ -282,7 +282,7 @@ BigDecimal BigDecimal::fromExactBinaryFloat(long double v) {
     if (v == 0.0L) return BigDecimal();
     int exp = 0;
     long double frac = std::frexp(v, &exp);
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
     int128_t mant = static_cast<int128_t>(std::ldexp(frac, 64));
     int e = exp - 64;
 #else

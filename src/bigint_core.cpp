@@ -37,28 +37,24 @@ size_t u64_to_dec(uint64_t v, char* buf) noexcept {
 }
 
 void mul_add_scalar(std::vector<uint64_t>& limbs, uint64_t mul, uint64_t add) {
-    uint128_t carry = add;
+    uint64_t carry = add;
     for (size_t i = 0; i < limbs.size(); ++i) {
-        uint128_t cur = static_cast<uint128_t>(limbs[i]) * mul + carry;
-        limbs[i] = static_cast<uint64_t>(cur);
-        carry = cur >> 64;
+        limbs[i] = detail::mul_add2_u64(limbs[i], mul, carry, 0ULL, carry);
     }
     if (carry != 0) {
-        limbs.push_back(static_cast<uint64_t>(carry));
+        limbs.push_back(carry);
     }
 }
 
 uint64_t divmod_scalar_inplace_raw(uint64_t* limbs, size_t& len, uint64_t divisor) noexcept {
-    uint128_t rem = 0;
+    uint64_t rem = 0;
     for (size_t i = len; i-- > 0;) {
-        uint128_t cur = (rem << 64) | limbs[i];
-        limbs[i] = static_cast<uint64_t>(cur / divisor);
-        rem = cur % divisor;
+        limbs[i] = detail::divmod_u128_u64(rem, limbs[i], divisor, rem);
     }
     while (len > 0 && limbs[len - 1] == 0) {
         --len;
     }
-    return static_cast<uint64_t>(rem);
+    return rem;
 }
 
 // Cached powers of 10^(19 * 2^k) for O(M(N) log N) decimal parse & formatting without recomputing pow(10, ...)
@@ -321,7 +317,7 @@ void BigInt::parse_decimal(const char* data, size_t len) {
         return;
     }
 
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
     if (digits <= 38) {
         uint128_t val = 0;
         for (size_t i = pos; i < len; ++i) {
@@ -521,7 +517,7 @@ std::string BigInt::toString(int base) const {
         std::string out;
         out.reserve(bits + (neg ? 1 : 0));
         if (neg) out.push_back('-');
-        int top_bits = 64 - __builtin_clzll(p[len - 1]);
+        int top_bits = 64 - detail::clz64(p[len - 1]);
         for (int b = top_bits - 1; b >= 0; --b) {
             out.push_back(((p[len - 1] >> b) & 1ULL) ? '1' : '0');
         }
@@ -564,7 +560,7 @@ std::string BigInt::toString(int base) const {
         return std::string(buf, idx);
     }
 
-#if defined(__SIZEOF_INT128__)
+#if BIGNUM_HAS_INT128
     if (base == 10 && len == 2) {
         uint128_t v = inline_mag128();
         uint64_t chunks[3];

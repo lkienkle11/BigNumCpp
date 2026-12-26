@@ -1,0 +1,143 @@
+name: BigNum Cross-Platform CI (Accuracy & Benchmark)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.os }}, C++${{ matrix.std }}, portable=${{ matrix.portable }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-22.04, ubuntu-24.04 ]
+        std: [ 11, 20 ]
+        portable: [ ON, OFF ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }} -DBIGNUM_PORTABLE=${{ matrix.portable }}
+          cmake --build build -j
+
+      - name: Run 101k+ C++ Accuracy & Benchmark Suite
+        run: |
+          ./build/bignum_tests
+          printf "123456789 987654321\n" | ./build/bigint_demo
+
+      - name: Run 11,703-Scenario Python Oracle Cross-Verification
+        if: matrix.std == 11 && matrix.portable == 'OFF'
+        run: python3 tests/python_cross_verify.py
+
+  linux-sanitizers:
+    name: Linux ASan + UBSan & Portable No-Int128 (C++11)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ASan + UBSan
+        run: |
+          cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=11 \
+            -DCMAKE_CXX_FLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build_asan -j
+          ./build_asan/bignum_tests
+
+      - name: Test Portable Fallback (BIGNUM_NO_INT128=ON)
+        run: |
+          cmake -S . -B build_no128 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=11 \
+            -DBIGNUM_NO_INT128=ON -DBIGNUM_PORTABLE=ON
+          cmake --build build_no128 -j
+          ./build_no128/bignum_tests
+
+  macos:
+    name: macOS (${{ matrix.arch }}, C++${{ matrix.std }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            std: 11
+          - runner: macos-14
+            arch: arm64
+            std: 11
+          - runner: macos-14
+            arch: arm64
+            std: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build (${{ matrix.arch }})
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }} \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DBIGNUM_PORTABLE=ON
+          cmake --build build -j
+
+      - name: Run 101k+ C++ Accuracy & Benchmark Suite
+        run: ./build/bignum_tests
+
+      - name: Run Python Cross-Verification
+        if: matrix.std == 11
+        run: python3 tests/python_cross_verify.py
+
+  windows-msvc:
+    name: Windows MSVC (${{ matrix.std }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            arch: x64
+            std: 11
+          - runner: windows-2022
+            arch: x64
+            std: 20
+          - runner: windows-2025
+            arch: x64
+            std: 11
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build (MSVC)
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A ${{ matrix.arch }} -DCMAKE_CXX_STANDARD=${{ matrix.std }} -DBIGNUM_PORTABLE=ON
+          cmake --build build --config Release -j
+
+      - name: Run 101k+ C++ Accuracy & Benchmark Suite
+        shell: pwsh
+        run: |
+          .\build\Release\bignum_tests.exe
+          "123 456" | .\build\Release\bigint_demo.exe
+
+      - name: Run Python Cross-Verification
+        if: matrix.std == 11
+        shell: pwsh
+        run: python tests/python_cross_verify.py
+
+  windows-mingw:
+    name: Windows MinGW-w64 (GCC x86_64, C++11)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+
+      - name: Configure & Build (MinGW64)
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build_mingw -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=11 -DBIGNUM_PORTABLE=ON
+          cmake --build build_mingw -j
+
+      - name: Run 101k+ C++ Accuracy & Benchmark Suite
+        shell: msys2 {0}
+        run: ./build_mingw/bignum_tests.exe

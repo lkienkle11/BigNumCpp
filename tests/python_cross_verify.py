@@ -326,7 +326,25 @@ int main() {
 
 
 def compile_oracle(repo_dir: str, out_bin: str) -> None:
-    lib_path = os.path.join(repo_dir, "build", "libbignum.a")
+    if platform.system() == "Windows":
+        msvc_lib = os.path.join(repo_dir, "build", "Release", "bignum.lib")
+        mingw_lib = os.path.join(repo_dir, "build", "libbignum.a")
+        if os.path.exists(msvc_lib):
+            oracle_src = os.path.join(os.path.dirname(out_bin), "bignum_oracle.cpp")
+            with open(oracle_src, "w", encoding="utf-8") as f:
+                f.write(ORACLE_CPP)
+            exe_out = out_bin if out_bin.endswith(".exe") else (out_bin + ".exe")
+            cmd = [
+                "cl", "/nologo", "/O2", "/EHsc", "/DNOMINMAX",
+                f"/I{repo_dir}/include", f"/I{repo_dir}",
+                oracle_src, msvc_lib, f"/Fe:{exe_out}",
+            ]
+            subprocess.run(cmd, check=True)
+            return
+        lib_path = mingw_lib
+    else:
+        lib_path = os.path.join(repo_dir, "build", "libbignum.a")
+
     if not os.path.exists(lib_path):
         raise RuntimeError(f"Missing {lib_path}; build the project with CMake first.")
     cmd = ["c++", "-std=c++11", "-O3", f"-I{repo_dir}/include", f"-I{repo_dir}"]
