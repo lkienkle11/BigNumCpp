@@ -317,6 +317,114 @@ void test_deterministic_edge_cases() {
     CHECK(kqr2.first == big2 && kqr2.second == 12345);
 }
 
+void test_adversarial_worst_cases() {
+    // 1. Pathological Knuth Algorithm D (qhat overflow u2 == v1 & addback cases)
+    {
+        BigInt B = BigInt(1) << 64;
+        BigInt v = (BigInt(0x8000000000000000ULL) << 128) + ((BigInt(1) << 128) - 1);
+        BigInt u = (BigInt(0x8000000000000000ULL) << 256) + ((BigInt(1) << 256) - 1);
+        std::pair<BigInt, BigInt> qr = divmod(u, v);
+        CHECK(qr.first * v + qr.second == u && qr.second >= 0 && qr.second < v);
+
+        // Multiple limb lengths with top bit set and 0xFFFF... lower limbs
+        for (int k = 2; k <= 12; ++k) {
+            BigInt dv = (BigInt(0x8000000000000001ULL) << (64 * (k - 1))) - 1;
+            BigInt du = (dv << (64 * k)) - 1;
+            std::pair<BigInt, BigInt> qrk = divmod(du, dv);
+            CHECK(qrk.first * dv + qrk.second == du && qrk.second >= 0 && qrk.second < dv);
+            (void)B;
+        }
+    }
+
+    // 2. SBO <-> Heap boundary thrashing (2^128 - 1 <-> 2^128)
+    {
+        BigInt edge = (BigInt(1) << 128) - 1;
+        for (int i = 0; i < 10000; ++i) {
+            edge += 2;
+            edge -= 2;
+        }
+        CHECK(edge == (BigInt(1) << 128) - 1);
+        CHECK(edge.limbCount() == 2);
+    }
+
+    // 3. Worst-case Euclidean/Stein GCD: consecutive Fibonacci numbers F(1500), F(1499)
+    {
+        BigInt f0(0), f1(1);
+        for (int i = 2; i <= 1500; ++i) {
+            BigInt f2 = f0 + f1;
+            f0 = std::move(f1);
+            f1 = std::move(f2);
+        }
+        CHECK(gcd(f1, f0) == 1);
+        BigInt k = pow(BigInt(999983), BigInt(25));
+        CHECK(gcd(f1 * k, f0 * k) == k);
+    }
+
+    // 4. Massive ~20,000-digit x ~20,000-digit balanced & unbalanced Karatsuba + string roundtrip
+    {
+        std::string s1(20000, '9');
+        std::string s2(20000, '7');
+        s1[0] = '8';
+        s2[10000] = '3';
+        BigInt m1(s1), m2(s2);
+        BigInt prod = m1 * m2;
+        std::pair<BigInt, BigInt> qr = divmod(prod, m1);
+        CHECK(qr.first == m2 && qr.second.isZero());
+
+        std::string small_s(500, '5');
+        BigInt ms(small_s);
+        BigInt uprod = m1 * ms;
+        std::pair<BigInt, BigInt> uqr = divmod(uprod + 987654321, m1);
+        CHECK(uqr.first == ms && uqr.second == 987654321);
+
+        std::string prod_str = prod.toString();
+        CHECK(BigInt(prod_str) == prod);
+    }
+
+    // 5. Large negative two's complement bitwise & boundary shifts
+    {
+        BigInt neg_big = -((BigInt(1) << 2000) + BigInt("123456789012345678901234567890"));
+        BigInt pos_big = (BigInt(1) << 1999) + BigInt("9876543210987654321");
+        CHECK(~(neg_big & pos_big) == ((~neg_big) | (~pos_big)));
+        CHECK(((neg_big ^ pos_big) ^ pos_big) == neg_big);
+        const int shifts[] = {1, 63, 64, 65, 127, 128, 129, 1000};
+        for (int idx = 0; idx < 8; ++idx) {
+            int sh = shifts[idx];
+            CHECK(((neg_big << sh) >> sh) == neg_big);
+            CHECK(((pos_big << sh) >> sh) == pos_big);
+        }
+    }
+
+    // 6. BigDecimal adversarial scale gaps, 1000-digit division, 500-digit sqrt, trailing zeros
+    {
+        BigDecimal huge_dec("1e500");
+        BigDecimal tiny_dec("1e-500");
+        CHECK((huge_dec + tiny_dec) - huge_dec == tiny_dec);
+        CHECK(huge_dec > tiny_dec);
+
+        BigDecimal q1000 = BigDecimal(1).divide(BigDecimal(7), 1000, RoundingMode::HALF_EVEN);
+        BigDecimal err = (BigDecimal(1) - q1000 * BigDecimal(7)).abs();
+        CHECK(err < BigDecimal("1e-999"));
+
+        BigDecimal s500 = sqrt(BigDecimal(2), 500);
+        BigDecimal sq_err = (s500 * s500 - BigDecimal(2)).abs();
+        CHECK(sq_err < BigDecimal("1e-498"));
+
+        std::string tz = "42." + std::string(500, '0');
+        CHECK(BigDecimal(tz).stripTrailingZeros().equalsExact(BigDecimal(42)));
+    }
+
+    // 7. Adversarial strong pseudoprimes & composite numbers
+    {
+        CHECK(!isPrime(BigInt("341550071728321"))); // strong pseudoprime to bases <= 17
+        BigInt p1 = (BigInt(1) << 61) - 1;       // M61 prime
+        BigInt p2 = (BigInt(1) << 89) - 1;       // M89 prime
+        CHECK(isPrime(p1));
+        CHECK(isPrime(p2));
+        CHECK(!isPrime(p1 * p2));                // 150-bit semiprime
+    }
+}
+
 #if defined(__SIZEOF_INT128__)
 void test_128bit_hardware_oracle(std::mt19937_64& rng) {
     for (int iter = 0; iter < 3000; ++iter) {
@@ -622,6 +730,49 @@ void run_benchmarks() {
     bench_case(sink, "BigDecimal sqrt(2, 50 digits)", 2000, BenchDecSqrt{});
     bench_case(sink, "BigInt + double promotion", 200000, BenchPromo{a64});
 
+    // 4. Adversarial / Worst-case stress benchmarks
+    std::cout << "\n--- Adversarial / Worst-Case Benchmarks ---\n";
+    BigInt f0(0), f1(1);
+    for (int i = 2; i <= 2000; ++i) {
+        BigInt f2 = f0 + f1;
+        f0 = std::move(f1);
+        f1 = std::move(f2);
+    }
+    bench_case(sink, "Worst-case GCD (Fib 2000, 1999)", 500, BenchGcdBig{f1, f0});
+
+    BigInt w20k_a(std::string(20000, '9'));
+    BigInt w20k_b(std::string(20000, '8'));
+    BigInt w40k_u = w20k_a * w20k_b;
+    bench_case(sink, "Worst-case 20k x 20k digits mul", 50, BenchMulBig{w20k_a, w20k_b});
+    bench_case(sink, "Worst-case 40k / 20k digits divmod", 50, BenchDivBig{w40k_u, w20k_a});
+    bench_case(sink, "Worst-case 20k-digit toString(10)", 50, BenchToStrBig{w20k_a});
+
+    BigDecimal dec_huge("1e500");
+    BigDecimal dec_tiny("1e-500");
+    bench_case(sink, "BigDecimal 1e500 + 1e-500 (1000 gap)", 2000, BenchDecAddMixed{dec_huge, dec_tiny});
+
+    std::chrono::steady_clock::time_point td0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) {
+        sink ^= BigDecimal(1).divide(BigDecimal(7), 1000, RoundingMode::HALF_EVEN).unscaledValue().toUInt64();
+    }
+    std::chrono::steady_clock::time_point td1 = std::chrono::steady_clock::now();
+    double dms = std::chrono::duration<double, std::milli>(td1 - td0).count();
+    std::cout << "  " << std::left << std::setw(38) << "BigDecimal 1/7 @ 1000 decimal digits"
+              << std::right << std::setw(8) << 20 << " ops | "
+              << std::fixed << std::setprecision(2) << std::setw(8) << dms << " ms | "
+              << std::setw(9) << (dms * 1e6 / 20.0) << " ns/op\n";
+
+    td0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) {
+        sink ^= sqrt(BigDecimal(2), 500).unscaledValue().toUInt64();
+    }
+    td1 = std::chrono::steady_clock::now();
+    dms = std::chrono::duration<double, std::milli>(td1 - td0).count();
+    std::cout << "  " << std::left << std::setw(38) << "BigDecimal sqrt(2) @ 500 digits"
+              << std::right << std::setw(8) << 20 << " ops | "
+              << std::fixed << std::setprecision(2) << std::setw(8) << dms << " ms | "
+              << std::setw(9) << (dms * 1e6 / 20.0) << " ns/op\n";
+
     (void)sink;
 }
 
@@ -632,6 +783,7 @@ int main() {
     std::mt19937_64 rng(0xDEADBEEFCAFEBABEULL);
 
     test_deterministic_edge_cases();
+    test_adversarial_worst_cases();
 #if defined(__SIZEOF_INT128__)
     test_128bit_hardware_oracle(rng);
 #endif

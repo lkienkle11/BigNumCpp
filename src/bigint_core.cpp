@@ -297,30 +297,45 @@ void BigInt::parse_decimal(const char* data, size_t len) {
     }
 #endif
 
-    std::vector<uint64_t> limbs;
-    limbs.reserve((digits + 18) / 19);
+    if (digits <= 900) {
+        std::vector<uint64_t> limbs;
+        limbs.reserve((digits + 18) / 19);
 
-    size_t first_len = digits % kDecChunkDigits;
-    if (first_len == 0) first_len = kDecChunkDigits;
+        size_t first_len = digits % kDecChunkDigits;
+        if (first_len == 0) first_len = kDecChunkDigits;
 
-    uint64_t first_val = 0;
-    for (size_t i = 0; i < first_len; ++i) {
-        first_val = first_val * 10 + static_cast<uint64_t>(data[pos + i] - '0');
-    }
-    if (first_val != 0) {
-        limbs.push_back(first_val);
-    }
-    pos += first_len;
-
-    while (pos < len) {
-        uint64_t chunk = 0;
-        for (int i = 0; i < kDecChunkDigits; ++i) {
-            chunk = chunk * 10 + static_cast<uint64_t>(data[pos + i] - '0');
+        uint64_t first_val = 0;
+        for (size_t i = 0; i < first_len; ++i) {
+            first_val = first_val * 10 + static_cast<uint64_t>(data[pos + i] - '0');
         }
-        mul_add_scalar(limbs, kDecChunkBase, chunk);
-        pos += kDecChunkDigits;
+        if (first_val != 0) {
+            limbs.push_back(first_val);
+        }
+        pos += first_len;
+
+        while (pos < len) {
+            uint64_t chunk = 0;
+            for (int i = 0; i < kDecChunkDigits; ++i) {
+                chunk = chunk * 10 + static_cast<uint64_t>(data[pos + i] - '0');
+            }
+            mul_add_scalar(limbs, kDecChunkBase, chunk);
+            pos += kDecChunkDigits;
+        }
+        assign_limbs(sign, limbs.data(), limbs.size());
+        return;
     }
-    assign_limbs(sign, limbs.data(), limbs.size());
+
+    // Divide-and-conquer decimal parsing for large strings (> 900 digits)
+    size_t half = digits / 2;
+    size_t hi_digits = digits - half;
+    BigInt hi, lo;
+    hi.parse_decimal(data + pos, hi_digits);
+    lo.parse_decimal(data + pos + hi_digits, half);
+    BigInt combined = hi * pow(BigInt(10), BigInt(static_cast<int64_t>(half))) + lo;
+    if (sign < 0 && !combined.isZero()) {
+        combined = -combined;
+    }
+    *this = std::move(combined);
 }
 
 void BigInt::parse_radix(const char* data, size_t len, int base) {
@@ -552,6 +567,26 @@ std::string BigInt::toString(int base) const {
             out.append(kDecChunkDigits - dlen, '0');
             out.append(buf, dlen);
         }
+        return out;
+    }
+
+    // Divide-and-conquer decimal formatting for very large BigInts (> 48 limbs)
+    if (base == 10 && len > 48) {
+        uint64_t approx_digits = (static_cast<uint64_t>(bitLength()) * 30103ULL) / 100000ULL;
+        int64_t half = static_cast<int64_t>(approx_digits / 2);
+        if (half < 19) half = 19;
+        BigInt splitter = pow(BigInt(10), BigInt(half));
+        std::pair<BigInt, BigInt> qr = divmod(this->abs(), splitter);
+        std::string hi_s = qr.first.toString(10);
+        std::string lo_s = qr.second.toString(10);
+        std::string out;
+        out.reserve((neg ? 1 : 0) + hi_s.size() + static_cast<size_t>(half) + 2);
+        if (neg) out.push_back('-');
+        out.append(hi_s);
+        if (lo_s.size() < static_cast<size_t>(half)) {
+            out.append(static_cast<size_t>(half) - lo_s.size(), '0');
+        }
+        out.append(lo_s);
         return out;
     }
 

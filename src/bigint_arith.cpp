@@ -268,6 +268,10 @@ size_t add_arrays(const uint64_t* a, size_t alen,
 void mul_karatsuba_arena(const uint64_t* a, size_t alen,
                          const uint64_t* b, size_t blen,
                          uint64_t* out, uint64_t* scratch) noexcept {
+    size_t orig_out_len = alen + blen;
+    if (orig_out_len > 0) {
+        std::memset(out, 0, orig_out_len * sizeof(uint64_t));
+    }
     while (alen > 0 && a[alen - 1] == 0) --alen;
     while (blen > 0 && b[blen - 1] == 0) --blen;
     if (alen == 0 || blen == 0) {
@@ -283,7 +287,6 @@ void mul_karatsuba_arena(const uint64_t* a, size_t alen,
     }
 
     if (alen >= 2 * blen) {
-        std::memset(out, 0, (alen + blen) * sizeof(uint64_t));
         uint64_t* tmp = scratch;
         uint64_t* next_scratch = scratch + 2 * blen;
         for (size_t offset = 0; offset < alen; offset += blen) {
@@ -299,8 +302,6 @@ void mul_karatsuba_arena(const uint64_t* a, size_t alen,
     size_t a1_len = alen - a0_len;
     size_t b0_len = std::min(blen, half);
     size_t b1_len = blen - b0_len;
-
-    std::memset(out, 0, (alen + blen) * sizeof(uint64_t));
 
     // Carve z0, z2, sa, sb, z1 from scratch arena
     size_t z0_cap = a0_len + b0_len;
