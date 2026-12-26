@@ -27,11 +27,32 @@ const BigInt& pow10_big(int64_t n) {
     return dyn;
 }
 
-BigInt arctan_inv_scaled(int64_t q, const BigInt& one) {
-    BigInt q2(q * q);
-    BigInt term = one / q;
+// Binary fixed-point helpers: scaling by 2^B turns every Taylor loop division into a zero-cost word shift (>> B)
+int64_t binary_bits_for_scale(int64_t dec_scale) noexcept {
+    int64_t raw = ((dec_scale + 6) * 332193LL) / 100000LL + 64;
+    return (raw + 63) & ~63LL;
+}
+
+BigInt rshift_trunc(const BigInt& v, int64_t shift) {
+    if (shift == 0) return v;
+    if (shift < 0) return v << (-shift);
+    if (v.isNegative()) return -((-v) >> shift);
+    return v >> shift;
+}
+
+BigInt decimal_to_bin(const BigDecimal& x, int64_t bin_bits) {
+    if (x.isZero()) return BigInt(0);
+    int64_t s = x.scale();
+    if (s == 0) return x.unscaledValue() << bin_bits;
+    if (s < 0) return (x.unscaledValue() * pow10_big(-s)) << bin_bits;
+    return (x.unscaledValue() << bin_bits) / pow10_big(s);
+}
+
+BigInt arctan_inv_bin(int64_t q, const BigInt& bin_one) {
+    uint64_t q2 = static_cast<uint64_t>(q) * static_cast<uint64_t>(q);
+    BigInt term = bin_one / static_cast<uint64_t>(q);
     BigInt sum = term;
-    int64_t k = 1;
+    uint64_t k = 1;
     bool sub = true;
     while (!term.isZero()) {
         term /= q2;
@@ -46,11 +67,11 @@ BigInt arctan_inv_scaled(int64_t q, const BigInt& one) {
     return sum;
 }
 
-BigInt two_atanh_inv_scaled(int64_t q, const BigInt& one) {
-    BigInt q2(q * q);
-    BigInt term = (one * 2) / q;
+BigInt two_atanh_inv_bin(int64_t q, const BigInt& bin_one) {
+    uint64_t q2 = static_cast<uint64_t>(q) * static_cast<uint64_t>(q);
+    BigInt term = (bin_one * 2) / static_cast<uint64_t>(q);
     BigInt sum = term;
-    int64_t k = 1;
+    uint64_t k = 1;
     while (!term.isZero()) {
         term /= q2;
         if (term.isZero()) break;
@@ -62,6 +83,25 @@ BigInt two_atanh_inv_scaled(int64_t q, const BigInt& one) {
     return sum;
 }
 
+void cached_pi_family(int64_t scale, BigDecimal& out_pi, BigDecimal& out_half_pi, BigDecimal& out_two_pi) {
+    thread_local int64_t cached_scale = -1;
+    thread_local BigDecimal c_pi, c_half, c_two;
+    if (scale > cached_scale) {
+        int64_t work = scale + 16;
+        int64_t bin_bits = binary_bits_for_scale(work + 4);
+        BigInt bin_one = BigInt(1) << bin_bits;
+        BigInt p_bin = arctan_inv_bin(5, bin_one) * 16 - arctan_inv_bin(239, bin_one) * 4;
+        BigInt p_dec = rshift_trunc(p_bin * pow10_big(work), bin_bits);
+        c_pi = BigDecimal(p_dec, work);
+        c_half = (c_pi * BigDecimal("0.5")).setScale(work, RoundingMode::HALF_EVEN);
+        c_two = c_pi * 2;
+        cached_scale = work;
+    }
+    out_pi = c_pi.setScale(scale, RoundingMode::HALF_EVEN);
+    out_half_pi = c_half.setScale(scale, RoundingMode::HALF_EVEN);
+    out_two_pi = c_two.setScale(scale, RoundingMode::HALF_EVEN);
+}
+
 BigDecimal ln2_cached(int64_t scale) {
     thread_local int64_t cached_scale = -1;
     thread_local BigDecimal cached_ln2;
@@ -69,9 +109,11 @@ BigDecimal ln2_cached(int64_t scale) {
         return cached_ln2.setScale(scale, RoundingMode::HALF_EVEN);
     }
     int64_t work = scale + 16;
-    BigInt one = pow10_big(work);
-    BigInt val = two_atanh_inv_scaled(5, one) + two_atanh_inv_scaled(7, one);
-    cached_ln2 = BigDecimal(val, work);
+    int64_t bin_bits = binary_bits_for_scale(work + 4);
+    BigInt bin_one = BigInt(1) << bin_bits;
+    BigInt val_bin = two_atanh_inv_bin(5, bin_one) + two_atanh_inv_bin(7, bin_one);
+    BigInt val_dec = rshift_trunc(val_bin * pow10_big(work), bin_bits);
+    cached_ln2 = BigDecimal(val_dec, work);
     cached_scale = work;
     return cached_ln2.setScale(scale, RoundingMode::HALF_EVEN);
 }
@@ -83,53 +125,55 @@ BigDecimal ln10_cached(int64_t scale) {
         return cached_ln10.setScale(scale, RoundingMode::HALF_EVEN);
     }
     int64_t work = scale + 16;
-    BigInt one = pow10_big(work);
-    BigInt ln2_w = ln2_cached(work).unscaledValue();
-    BigInt val = ln2_w * 3 + two_atanh_inv_scaled(9, one);
-    cached_ln10 = BigDecimal(val, work);
+    int64_t bin_bits = binary_bits_for_scale(work + 4);
+    BigInt bin_one = BigInt(1) << bin_bits;
+    BigInt ln2_bin = two_atanh_inv_bin(5, bin_one) + two_atanh_inv_bin(7, bin_one);
+    BigInt val_bin = ln2_bin * 3 + two_atanh_inv_bin(9, bin_one);
+    BigInt val_dec = rshift_trunc(val_bin * pow10_big(work), bin_bits);
+    cached_ln10 = BigDecimal(val_dec, work);
     cached_scale = work;
     return cached_ln10.setScale(scale, RoundingMode::HALF_EVEN);
 }
 
 void sincos_reduced(const BigDecimal& r2, int64_t work_scale,
                     BigDecimal& out_sin, BigDecimal& out_cos) {
-    // 3 argument halvings: u = r2 / 8 => |u| < pi/32 < 0.1, so Taylor converges in ~7-8 terms
+    // Binary fixed-point + 3 angle halvings (|u| < 0.1 => ~8 Taylor terms, 0 big divisions in loops)
     int64_t calc_scale = work_scale + 10;
-    BigInt one = pow10_big(calc_scale);
-    BigInt r2_scaled = r2.setScale(calc_scale, RoundingMode::HALF_EVEN).unscaledValue();
-    BigInt u = r2_scaled / 8;
-    BigInt u2 = (u * u) / one;
+    int64_t bin_bits = binary_bits_for_scale(calc_scale);
+    BigInt bin_one = BigInt(1) << bin_bits;
+    BigInt u = rshift_trunc(decimal_to_bin(r2, bin_bits), 3);
+    BigInt u2 = rshift_trunc(u * u, bin_bits);
 
     BigInt s_term = u;
     BigInt s_sum = s_term;
-    int64_t k = 1;
+    uint64_t k = 1;
     while (!s_term.isZero()) {
-        s_term = -((s_term * u2) / one) / ((2 * k) * (2 * k + 1));
+        s_term = -rshift_trunc(s_term * u2, bin_bits) / ((2 * k) * (2 * k + 1));
         if (s_term.isZero()) break;
         s_sum += s_term;
         ++k;
     }
 
-    BigInt c_term = one;
+    BigInt c_term = bin_one;
     BigInt c_sum = c_term;
     k = 1;
     while (!c_term.isZero()) {
-        c_term = -((c_term * u2) / one) / ((2 * k - 1) * (2 * k));
+        c_term = -rshift_trunc(c_term * u2, bin_bits) / ((2 * k - 1) * (2 * k));
         if (c_term.isZero()) break;
         c_sum += c_term;
         ++k;
     }
 
-    // 3 angle doublings: sin(2t) = 2*s*c, cos(2t) = c^2 - s^2
     for (int step = 0; step < 3; ++step) {
-        BigInt s_next = ((s_sum * c_sum) * 2) / one;
-        BigInt c_next = (c_sum * c_sum - s_sum * s_sum) / one;
+        BigInt s_next = rshift_trunc((s_sum * c_sum) * 2, bin_bits);
+        BigInt c_next = rshift_trunc(c_sum * c_sum - s_sum * s_sum, bin_bits);
         s_sum = std::move(s_next);
         c_sum = std::move(c_next);
     }
 
-    out_sin = BigDecimal(s_sum, calc_scale).setScale(work_scale, RoundingMode::HALF_EVEN);
-    out_cos = BigDecimal(c_sum, calc_scale).setScale(work_scale, RoundingMode::HALF_EVEN);
+    BigInt p10 = pow10_big(work_scale);
+    out_sin = BigDecimal(rshift_trunc(s_sum * p10, bin_bits), work_scale);
+    out_cos = BigDecimal(rshift_trunc(c_sum * p10, bin_bits), work_scale);
 }
 
 void sincos_impl(const BigDecimal& x, int64_t work_scale,
@@ -149,16 +193,18 @@ void sincos_impl(const BigDecimal& x, int64_t work_scale,
     int64_t mag_digits = log10(x.unscaledValue().abs()) + 1 - x.scale();
     if (mag_digits > 0) int_digits = mag_digits;
 
+    BigDecimal p_unused, half_pi, two_pi;
     BigDecimal r = x;
     if (x.abs() > BigDecimal("0.8")) {
         int64_t red_scale = work_scale + int_digits + 16;
-        BigDecimal p = pi(red_scale);
-        BigDecimal two_pi = p * 2;
+        cached_pi_family(red_scale, p_unused, half_pi, two_pi);
         BigDecimal k = x.divide(two_pi, 0, RoundingMode::HALF_EVEN);
         r = x - k * two_pi;
     }
+    if (work_scale + 16 > half_pi.scale()) {
+        cached_pi_family(work_scale + 16, p_unused, half_pi, two_pi);
+    }
 
-    BigDecimal half_pi = (pi(work_scale + 16) * BigDecimal("0.5")).setScale(work_scale + 16, RoundingMode::HALF_EVEN);
     BigDecimal q_dec = r.divide(half_pi, 0, RoundingMode::HALF_EVEN);
     int q_int = static_cast<int>(q_dec.toBigInt().toInt64());
     BigDecimal r2 = r - q_dec * half_pi;
@@ -198,15 +244,15 @@ BigDecimal atan_unit_interval(const BigDecimal& x, int64_t work_scale) {
         ++reductions;
     }
 
-    BigInt one = pow10_big(work_scale);
-    BigInt u_s = u.setScale(work_scale, RoundingMode::HALF_EVEN).unscaledValue();
-    BigInt u2 = (u_s * u_s) / one;
+    int64_t bin_bits = binary_bits_for_scale(work_scale + 4);
+    BigInt u_s = decimal_to_bin(u, bin_bits);
+    BigInt u2 = rshift_trunc(u_s * u_s, bin_bits);
     BigInt term = u_s;
     BigInt sum = term;
-    int64_t k = 1;
+    uint64_t k = 1;
     bool sub = true;
     while (!term.isZero()) {
-        term = (term * u2) / one;
+        term = rshift_trunc(term * u2, bin_bits);
         if (term.isZero()) break;
         BigInt addend = term / (2 * k + 1);
         if (addend.isZero()) break;
@@ -218,28 +264,78 @@ BigDecimal atan_unit_interval(const BigDecimal& x, int64_t work_scale) {
     if (reductions > 0) {
         sum <<= reductions;
     }
-    return BigDecimal(sum, work_scale);
+    return BigDecimal(rshift_trunc(sum * pow10_big(work_scale), bin_bits), work_scale);
+}
+
+// Compute ln(x) decomposed as: ln(y) + k * ln(2) + p * ln(10), useful for fast log10 / log2 too
+BigDecimal ln_decomposed(const BigDecimal& x, int64_t work, int64_t& out_k, int64_t& out_p) {
+    int64_t digits = log10(x.unscaledValue()) + 1;
+    int64_t p = digits - 1 - x.scale();
+    BigDecimal y = x.movePointLeft(p);
+
+    int64_t k = 0;
+    BigDecimal low("0.75");
+    BigDecimal high("1.5");
+    while (y >= high) {
+        y *= BigDecimal("0.5");
+        ++k;
+    }
+    while (y < low) {
+        y *= 2;
+        --k;
+    }
+
+    if (y == 1) {
+        out_k = k;
+        out_p = p;
+        return BigDecimal(0);
+    }
+
+    int64_t bin_bits = binary_bits_for_scale(work + 12);
+    BigInt bin_one = BigInt(1) << bin_bits;
+    BigInt y_bin = decimal_to_bin(y, bin_bits);
+
+    int factor = 2;
+    if (work > 80) {
+        // At very high precision (> 80 digits), one sqrt reduction cuts Taylor iterations in half
+        y_bin = sqrt(y_bin << bin_bits);
+        factor = 4;
+    }
+
+    BigInt z = ((y_bin - bin_one) << bin_bits) / (y_bin + bin_one);
+    BigInt z2 = rshift_trunc(z * z, bin_bits);
+
+    BigInt term = z * factor;
+    BigInt sum = term;
+    uint64_t j = 1;
+    while (!term.isZero()) {
+        term = rshift_trunc(term * z2, bin_bits);
+        if (term.isZero()) break;
+        BigInt addend = term / (2 * j + 1);
+        if (addend.isZero()) break;
+        sum += addend;
+        ++j;
+    }
+
+    out_k = k;
+    out_p = p;
+    return BigDecimal(rshift_trunc(sum * pow10_big(work), bin_bits), work);
 }
 
 } // namespace
 
 BigDecimal pi(int64_t scale) {
     if (scale < 0) throw std::invalid_argument("pi scale must be non-negative");
-    thread_local int64_t cached_scale = -1;
-    thread_local BigDecimal cached_pi;
-    if (scale <= cached_scale) {
-        return cached_pi.setScale(scale, RoundingMode::HALF_EVEN);
-    }
-    int64_t work = scale + 16;
-    BigInt one = pow10_big(work);
-    BigInt p = arctan_inv_scaled(5, one) * 16 - arctan_inv_scaled(239, one) * 4;
-    cached_pi = BigDecimal(p, work);
-    cached_scale = work;
-    return cached_pi.setScale(scale, RoundingMode::HALF_EVEN);
+    BigDecimal p, hp, tp;
+    cached_pi_family(scale, p, hp, tp);
+    return p;
 }
 
 BigDecimal tau(int64_t scale) {
-    return (pi(scale + 2) * 2).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    if (scale < 0) throw std::invalid_argument("tau scale must be non-negative");
+    BigDecimal p, hp, tp;
+    cached_pi_family(scale, p, hp, tp);
+    return tp.stripTrailingZeros();
 }
 
 BigDecimal e_const(int64_t scale) {
@@ -248,7 +344,7 @@ BigDecimal e_const(int64_t scale) {
 
 BigDecimal phi(int64_t scale) {
     if (scale < 0) throw std::invalid_argument("phi scale must be non-negative");
-    return ((BigDecimal(1) + sqrt(BigDecimal(5), scale + 6)) / 2)
+    return ((BigDecimal(1) + sqrt(BigDecimal(5), scale + 6)) * BigDecimal("0.5"))
         .setScale(scale, RoundingMode::HALF_EVEN)
         .stripTrailingZeros();
 }
@@ -273,7 +369,7 @@ BigDecimal tan(const BigDecimal& x, int64_t scale) {
     if (scale < 0) throw std::invalid_argument("tan scale must be non-negative");
     if (x.isZero()) return BigDecimal(0);
     BigDecimal s, c;
-    sincos_impl(x, scale + 20, s, c);
+    sincos_impl(x, scale + 16, s, c);
     if (c.setScale(scale + 12, RoundingMode::HALF_EVEN).isZero()) {
         throw std::domain_error("tan undefined near odd multiple of pi/2");
     }
@@ -284,7 +380,7 @@ BigDecimal cot(const BigDecimal& x, int64_t scale) {
     if (scale < 0) throw std::invalid_argument("cot scale must be non-negative");
     if (x.isZero()) throw std::domain_error("cot(0) is undefined");
     BigDecimal s, c;
-    sincos_impl(x, scale + 20, s, c);
+    sincos_impl(x, scale + 16, s, c);
     if (s.setScale(scale + 12, RoundingMode::HALF_EVEN).isZero()) {
         throw std::domain_error("cot undefined near multiple of pi");
     }
@@ -315,10 +411,11 @@ BigDecimal atan(const BigDecimal& x, int64_t scale) {
     if (x.isZero()) return BigDecimal(0);
     if (x.isNegative()) return -atan(-x, scale);
 
-    int64_t work = scale + 20;
+    int64_t work = scale + 18;
     if (x > 1) {
         BigDecimal inv = BigDecimal(1).divide(x, work + 8, RoundingMode::HALF_EVEN);
-        BigDecimal half_pi = pi(work).divide(BigDecimal(2), work, RoundingMode::HALF_EVEN);
+        BigDecimal p, half_pi, tp;
+        cached_pi_family(work, p, half_pi, tp);
         return (half_pi - atan_unit_interval(inv, work))
             .setScale(scale, RoundingMode::HALF_EVEN)
             .stripTrailingZeros();
@@ -329,7 +426,8 @@ BigDecimal atan(const BigDecimal& x, int64_t scale) {
 BigDecimal acot(const BigDecimal& x, int64_t scale) {
     if (scale < 0) throw std::invalid_argument("acot scale must be non-negative");
     int64_t work = scale + 16;
-    BigDecimal half_pi = pi(work).divide(BigDecimal(2), work, RoundingMode::HALF_EVEN);
+    BigDecimal p, half_pi, tp;
+    cached_pi_family(work, p, half_pi, tp);
     return (half_pi - atan(x, work)).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }
 
@@ -338,20 +436,21 @@ BigDecimal atan2(const BigDecimal& y, const BigDecimal& x, int64_t scale) {
     if (x.isZero() && y.isZero()) {
         throw std::domain_error("atan2(0, 0) is undefined");
     }
-    int64_t work = scale + 20;
+    int64_t work = scale + 18;
+    BigDecimal p, half_pi, tp;
+    cached_pi_family(work, p, half_pi, tp);
     if (x.isZero()) {
-        BigDecimal half_pi = pi(scale + 8).divide(BigDecimal(2), scale, RoundingMode::HALF_EVEN);
-        return y.isPositive() ? half_pi.stripTrailingZeros() : (-half_pi).stripTrailingZeros();
+        BigDecimal h = half_pi.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+        return y.isPositive() ? h : -h;
     }
     if (y.isZero()) {
-        return x.isPositive() ? BigDecimal(0) : pi(scale).stripTrailingZeros();
+        return x.isPositive() ? BigDecimal(0) : p.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
     }
     BigDecimal ratio = y.divide(x, work, RoundingMode::HALF_EVEN);
     BigDecimal a = atan(ratio, work);
     if (x.isPositive()) {
         return a.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
     }
-    BigDecimal p = pi(work);
     BigDecimal res = y.isNegative() ? (a - p) : (a + p);
     return res.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }
@@ -360,9 +459,16 @@ BigDecimal asin(const BigDecimal& x, int64_t scale) {
     if (scale < 0) throw std::invalid_argument("asin scale must be non-negative");
     if (x.abs() > 1) throw std::domain_error("asin domain error: |x| > 1");
     if (x.isZero()) return BigDecimal(0);
-    int64_t work = scale + 20;
-    if (x == 1) return pi(work).divide(BigDecimal(2), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
-    if (x == -1) return (-pi(work)).divide(BigDecimal(2), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    int64_t work = scale + 18;
+    BigDecimal p, half_pi, tp;
+    if (x == 1) {
+        cached_pi_family(scale + 8, p, half_pi, tp);
+        return half_pi.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    }
+    if (x == -1) {
+        cached_pi_family(scale + 8, p, half_pi, tp);
+        return (-half_pi).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    }
     BigDecimal root = sqrt(BigDecimal(1) - x * x, work + 8);
     return atan2(x, root, scale);
 }
@@ -370,10 +476,14 @@ BigDecimal asin(const BigDecimal& x, int64_t scale) {
 BigDecimal acos(const BigDecimal& x, int64_t scale) {
     if (scale < 0) throw std::invalid_argument("acos scale must be non-negative");
     if (x.abs() > 1) throw std::domain_error("acos domain error: |x| > 1");
-    int64_t work = scale + 20;
+    int64_t work = scale + 18;
     if (x == 1) return BigDecimal(0);
     if (x == -1) return pi(scale).stripTrailingZeros();
-    if (x.isZero()) return pi(work).divide(BigDecimal(2), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    if (x.isZero()) {
+        BigDecimal p, half_pi, tp;
+        cached_pi_family(scale + 8, p, half_pi, tp);
+        return half_pi.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    }
     BigDecimal root = sqrt(BigDecimal(1) - x * x, work + 8);
     return atan2(root, x, scale);
 }
@@ -386,39 +496,37 @@ BigDecimal exp(const BigDecimal& x, int64_t scale) {
         if (neg_x > BigDecimal(scale + 10) * BigDecimal("2.303")) {
             return BigDecimal(0);
         }
-        BigDecimal e_pos = exp(neg_x, scale + 20);
+        BigDecimal e_pos = exp(neg_x, scale + 16);
         return BigDecimal(1).divide(e_pos, scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
     }
     if (x > BigDecimal(100000)) {
         throw std::overflow_error("exp argument too large for decimal expansion");
     }
 
-    int m = 0;
-    BigDecimal u = x;
-    BigDecimal thresh("0.002");
-    while (u > thresh) {
-        u = u * BigDecimal("0.5");
-        ++m;
-    }
+    // Halve by 2^m in pure binary so u < 2^-9 (< 0.002) with zero intermediate decimal multiplications
+    BigInt x_int = x.toBigInt();
+    int64_t m = x_int.isZero() ? 9 : static_cast<int64_t>(x_int.bitLength() + 9);
+    int64_t work = scale + 20;
+    int64_t bin_bits = ((binary_bits_for_scale(work) + m + 63) & ~63LL);
+    BigInt bin_one = BigInt(1) << bin_bits;
+    BigInt u = decimal_to_bin(x, bin_bits) >> m;
 
-    int64_t work = scale + 24 + m;
-    BigInt one = pow10_big(work);
-    BigInt u_scaled = u.setScale(work, RoundingMode::HALF_EVEN).unscaledValue();
-
-    BigInt term = one;
-    BigInt sum = one;
-    int64_t k = 1;
+    BigInt term = bin_one;
+    BigInt sum = bin_one;
+    uint64_t k = 1;
     while (!term.isZero()) {
-        term = ((term * u_scaled) / one) / k;
+        term = ((term * u) >> bin_bits) / k;
         if (term.isZero()) break;
         sum += term;
         ++k;
     }
 
-    for (int i = 0; i < m; ++i) {
-        sum = (sum * sum) / one;
+    for (int64_t i = 0; i < m; ++i) {
+        sum = (sum * sum) >> bin_bits;
     }
-    return BigDecimal(sum, work).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    return BigDecimal((sum * pow10_big(work)) >> bin_bits, work)
+        .setScale(scale, RoundingMode::HALF_EVEN)
+        .stripTrailingZeros();
 }
 
 BigDecimal exp2(const BigDecimal& x, int64_t scale) {
@@ -437,19 +545,21 @@ BigDecimal expm1(const BigDecimal& x, int64_t scale) {
     if (x.abs() < BigDecimal("0.05")) {
         int64_t mag = log10(x.unscaledValue().abs()) + 1;
         int64_t lead_zeros = std::max<int64_t>(0, x.scale() - mag);
-        int64_t work = std::max<int64_t>(scale + 24, scale + lead_zeros + 20);
-        BigInt one = pow10_big(work);
-        BigInt u = x.setScale(work, RoundingMode::HALF_EVEN).unscaledValue();
+        int64_t work = std::max<int64_t>(scale + 22, scale + lead_zeros + 18);
+        int64_t bin_bits = binary_bits_for_scale(work);
+        BigInt u = decimal_to_bin(x, bin_bits);
         BigInt term = u;
         BigInt sum = term;
-        int64_t k = 2;
+        uint64_t k = 2;
         while (!term.isZero()) {
-            term = (term * u) / (one * k);
+            term = rshift_trunc(term * u, bin_bits) / k;
             if (term.isZero()) break;
             sum += term;
             ++k;
         }
-        return BigDecimal(sum, work).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+        return BigDecimal(rshift_trunc(sum * pow10_big(work), bin_bits), work)
+            .setScale(scale, RoundingMode::HALF_EVEN)
+            .stripTrailingZeros();
     }
     return (exp(x, scale + 12) - BigDecimal(1))
         .setScale(scale, RoundingMode::HALF_EVEN)
@@ -461,42 +571,9 @@ BigDecimal ln(const BigDecimal& x, int64_t scale) {
     if (x <= 0) throw std::domain_error("ln of non-positive BigDecimal");
     if (x == 1) return BigDecimal(0);
 
-    int64_t digits = log10(x.unscaledValue()) + 1;
-    int64_t p = digits - 1 - x.scale();
-    BigDecimal y = x.movePointLeft(p);
-
-    int64_t k = 0;
-    BigDecimal low("0.75");
-    BigDecimal high("1.5");
-    while (y >= high) {
-        y *= BigDecimal("0.5");
-        ++k;
-    }
-    while (y < low) {
-        y *= 2;
-        --k;
-    }
-
-    int64_t work = scale + 28;
-    BigInt one = pow10_big(work);
-
-    BigDecimal z_dec = (y - 1).divide(y + 1, work, RoundingMode::HALF_EVEN);
-    BigInt z = z_dec.unscaledValue();
-    BigInt z2 = (z * z) / one;
-
-    BigInt term = z * 2;
-    BigInt sum = term;
-    int64_t j = 1;
-    while (!term.isZero()) {
-        term = (term * z2) / one;
-        if (term.isZero()) break;
-        BigInt addend = term / (2 * j + 1);
-        if (addend.isZero()) break;
-        sum += addend;
-        ++j;
-    }
-
-    BigDecimal res(sum, work);
+    int64_t work = scale + 22;
+    int64_t k = 0, p = 0;
+    BigDecimal res = ln_decomposed(x, work, k, p);
     if (k != 0) res += BigDecimal(k) * ln2_cached(work);
     if (p != 0) res += BigDecimal(p) * ln10_cached(work);
     return res.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
@@ -513,23 +590,26 @@ BigDecimal log1p(const BigDecimal& x, int64_t scale) {
     if (x.abs() < BigDecimal("0.05")) {
         int64_t mag = log10(x.unscaledValue().abs()) + 1;
         int64_t lead_zeros = std::max<int64_t>(0, x.scale() - mag);
-        int64_t work = std::max<int64_t>(scale + 24, scale + lead_zeros + 20);
-        BigInt one = pow10_big(work);
-        BigDecimal z_dec = x.divide(BigDecimal(2) + x, work, RoundingMode::HALF_EVEN);
-        BigInt z = z_dec.unscaledValue();
-        BigInt z2 = (z * z) / one;
+        int64_t work = std::max<int64_t>(scale + 22, scale + lead_zeros + 18);
+        int64_t bin_bits = binary_bits_for_scale(work);
+        BigInt x_bin = decimal_to_bin(x, bin_bits);
+        BigInt bin_two = BigInt(2) << bin_bits;
+        BigInt z = (x_bin << bin_bits) / (bin_two + x_bin);
+        BigInt z2 = rshift_trunc(z * z, bin_bits);
         BigInt term = z * 2;
         BigInt sum = term;
-        int64_t j = 1;
+        uint64_t j = 1;
         while (!term.isZero()) {
-            term = (term * z2) / one;
+            term = rshift_trunc(term * z2, bin_bits);
             if (term.isZero()) break;
             BigInt addend = term / (2 * j + 1);
             if (addend.isZero()) break;
             sum += addend;
             ++j;
         }
-        return BigDecimal(sum, work).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+        return BigDecimal(rshift_trunc(sum * pow10_big(work), bin_bits), work)
+            .setScale(scale, RoundingMode::HALF_EVEN)
+            .stripTrailingZeros();
     }
     return ln(BigDecimal(1) + x, scale);
 }
@@ -544,10 +624,15 @@ BigDecimal log2(const BigDecimal& x, int64_t scale) {
 
 BigDecimal log10(const BigDecimal& x, int64_t scale) {
     if (scale < 0) throw std::invalid_argument("log10 scale must be non-negative");
+    if (x <= 0) throw std::domain_error("log10 of non-positive BigDecimal");
+    if (x == 1) return BigDecimal(0);
     int64_t work = scale + 20;
-    BigDecimal num = ln(x, work);
-    BigDecimal den = ln10_cached(work);
-    return num.divide(den, scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    int64_t k = 0, p = 0;
+    BigDecimal ln_y = ln_decomposed(x, work, k, p);
+    if (k != 0) ln_y += BigDecimal(k) * ln2_cached(work);
+    BigDecimal res = ln_y.divide(ln10_cached(work), work, RoundingMode::HALF_EVEN);
+    if (p != 0) res += BigDecimal(p);
+    return res.setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }
 
 BigDecimal logwithbase(const BigDecimal& val, const BigDecimal& base, int64_t scale) {
@@ -563,25 +648,27 @@ BigDecimal sinh(const BigDecimal& x, int64_t scale) {
     if (scale < 0) throw std::invalid_argument("sinh scale must be non-negative");
     if (x.isZero()) return BigDecimal(0);
     if (x.abs() < BigDecimal("0.05")) {
-        int64_t work = scale + 24;
-        BigInt one = pow10_big(work);
-        BigInt u = x.setScale(work, RoundingMode::HALF_EVEN).unscaledValue();
-        BigInt u2 = (u * u) / one;
+        int64_t work = scale + 20;
+        int64_t bin_bits = binary_bits_for_scale(work);
+        BigInt u = decimal_to_bin(x, bin_bits);
+        BigInt u2 = rshift_trunc(u * u, bin_bits);
         BigInt term = u;
         BigInt sum = term;
-        int64_t k = 1;
+        uint64_t k = 1;
         while (!term.isZero()) {
-            term = ((term * u2) / one) / ((2 * k) * (2 * k + 1));
+            term = rshift_trunc(term * u2, bin_bits) / ((2 * k) * (2 * k + 1));
             if (term.isZero()) break;
             sum += term;
             ++k;
         }
-        return BigDecimal(sum, work).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+        return BigDecimal(rshift_trunc(sum * pow10_big(work), bin_bits), work)
+            .setScale(scale, RoundingMode::HALF_EVEN)
+            .stripTrailingZeros();
     }
     int64_t work = scale + 16;
     BigDecimal ep = exp(x, work);
     BigDecimal em = BigDecimal(1).divide(ep, work, RoundingMode::HALF_EVEN);
-    return (ep - em).divide(BigDecimal(2), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    return ((ep - em) * BigDecimal("0.5")).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }
 
 BigDecimal cosh(const BigDecimal& x, int64_t scale) {
@@ -590,7 +677,7 @@ BigDecimal cosh(const BigDecimal& x, int64_t scale) {
     int64_t work = scale + 16;
     BigDecimal ep = exp(x, work);
     BigDecimal em = BigDecimal(1).divide(ep, work, RoundingMode::HALF_EVEN);
-    return (ep + em).divide(BigDecimal(2), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    return ((ep + em) * BigDecimal("0.5")).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }
 
 BigDecimal tanh(const BigDecimal& x, int64_t scale) {
@@ -599,8 +686,15 @@ BigDecimal tanh(const BigDecimal& x, int64_t scale) {
     if (x.abs() > BigDecimal(scale + 10) * BigDecimal("1.2")) {
         return x.isPositive() ? BigDecimal(1) : BigDecimal(-1);
     }
-    int64_t work = scale + 20;
-    return sinh(x, work).divide(cosh(x, work), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    if (x.abs() < BigDecimal("0.05")) {
+        int64_t work = scale + 18;
+        return sinh(x, work).divide(cosh(x, work), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    }
+    // Single exp evaluation: tanh(x) = (e^x - e^-x) / (e^x + e^-x)
+    int64_t work = scale + 18;
+    BigDecimal ep = exp(x, work);
+    BigDecimal em = BigDecimal(1).divide(ep, work, RoundingMode::HALF_EVEN);
+    return (ep - em).divide(ep + em, scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }
 
 BigDecimal coth(const BigDecimal& x, int64_t scale) {
@@ -609,8 +703,14 @@ BigDecimal coth(const BigDecimal& x, int64_t scale) {
     if (x.abs() > BigDecimal(scale + 10) * BigDecimal("1.2")) {
         return x.isPositive() ? BigDecimal(1) : BigDecimal(-1);
     }
-    int64_t work = scale + 20;
-    return cosh(x, work).divide(sinh(x, work), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    if (x.abs() < BigDecimal("0.05")) {
+        int64_t work = scale + 18;
+        return cosh(x, work).divide(sinh(x, work), scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
+    }
+    int64_t work = scale + 18;
+    BigDecimal ep = exp(x, work);
+    BigDecimal em = BigDecimal(1).divide(ep, work, RoundingMode::HALF_EVEN);
+    return (ep + em).divide(ep - em, scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }
 
 BigDecimal asinh(const BigDecimal& x, int64_t scale) {
@@ -620,7 +720,6 @@ BigDecimal asinh(const BigDecimal& x, int64_t scale) {
     int64_t work = scale + 20;
     if (x < BigDecimal("0.05")) {
         BigDecimal x2 = x * x;
-        // x + sqrt(1 + x^2) - 1 = x + x^2 / (1 + sqrt(1 + x^2))
         BigDecimal root = sqrt(BigDecimal(1) + x2, work + 8);
         BigDecimal delta = x + x2.divide(BigDecimal(1) + root, work + 8, RoundingMode::HALF_EVEN);
         return log1p(delta, scale);
@@ -641,8 +740,8 @@ BigDecimal atanh(const BigDecimal& x, int64_t scale) {
     if (x.abs() >= 1) throw std::domain_error("atanh domain error: |x| >= 1");
     if (x.isZero()) return BigDecimal(0);
     int64_t work = scale + 20;
-    return (log1p(x, work) - log1p(-x, work))
-        .divide(BigDecimal(2), scale, RoundingMode::HALF_EVEN)
+    return ((log1p(x, work) - log1p(-x, work)) * BigDecimal("0.5"))
+        .setScale(scale, RoundingMode::HALF_EVEN)
         .stripTrailingZeros();
 }
 
@@ -652,9 +751,7 @@ BigDecimal cbrt(const BigDecimal& x, int64_t scale) {
     if (x.isNegative()) return -cbrt(-x, scale);
 
     int64_t work = scale + 6;
-    int64_t shift = 3 * work - x.scale();
-    BigInt scaled = (shift >= 0) ? (x.unscaledValue() * pow10_big(shift))
-                                 : (x.unscaledValue() / pow10_big(-shift));
+    BigInt scaled = x.setScale(3 * work, RoundingMode::DOWN).unscaledValue();
     BigInt root = cbrt(scaled);
     return BigDecimal(std::move(root), work)
         .setScale(scale, RoundingMode::HALF_EVEN)

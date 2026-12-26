@@ -222,6 +222,9 @@ private:
 
     friend class BigDecimal;
     friend struct BigNumIO;
+    friend BigInt gcd(BigInt a, BigInt b);
+    friend BigInt sqrt(const BigInt& n);
+    friend BigInt cbrt(const BigInt& n);
 
 public:
     // Constructors & Destructor
