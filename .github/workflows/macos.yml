@@ -1,0 +1,38 @@
+name: macOS CI (Intel & Apple Silicon)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 0'
+
+jobs:
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-latest
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build & Test C++11 (${{ matrix.arch }})
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=11 \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DBIGNUM_PORTABLE=ON
+          cmake --build build -j
+          ./build/bignum_tests
+
+      - name: Run Python Cross-Verification
+        run: python3 tests/python_cross_verify.py
+
+      - name: Build & Test C++20 (${{ matrix.arch }})
+        run: |
+          cmake -S . -B build_cxx20 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DBIGNUM_PORTABLE=ON
+          cmake --build build_cxx20 -j
+          ./build_cxx20/bignum_tests > /dev/null
