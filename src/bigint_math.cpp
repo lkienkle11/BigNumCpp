@@ -1,0 +1,206 @@
+#include "bignum/bigint.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace bignum {
+
+BigInt abs(const BigInt& v) { return v.abs(); }
+
+// Binary GCD (Stein's algorithm) - fast bit-level GCD without costly divisions
+BigInt gcd(BigInt a, BigInt b) {
+    a = a.abs();
+    b = b.abs();
+    if (a.isZero()) return b;
+    if (b.isZero()) return a;
+
+    size_t shift_a = a.trailingZeros();
+    size_t shift_b = b.trailingZeros();
+    size_t common_shift = std::min(shift_a, shift_b);
+
+    a >>= static_cast<int64_t>(shift_a);
+    b >>= static_cast<int64_t>(shift_b);
+
+    while (!b.isZero()) {
+        if (a > b) {
+            swap(a, b);
+        }
+        b -= a;
+        if (!b.isZero()) {
+            b >>= static_cast<int64_t>(b.trailingZeros());
+        }
+    }
+    return a << static_cast<int64_t>(common_shift);
+}
+
+BigInt lcm(const BigInt& a, const BigInt& b) {
+    if (a.isZero() || b.isZero()) return BigInt();
+    return (a.abs() / gcd(a, b)) * b.abs();
+}
+
+BigInt pow(BigInt base, BigInt exp) {
+    if (exp.isNegative()) {
+        throw std::invalid_argument("Negative exponent in BigInt pow");
+    }
+    if (exp.isZero()) return BigInt(1);
+    if (base.isZero()) return BigInt(0);
+    if (base == 1) return BigInt(1);
+    if (base == -1) return exp.isEven() ? BigInt(1) : BigInt(-1);
+
+    BigInt res(1);
+    while (!exp.isZero()) {
+        if (exp.isOdd()) {
+            res *= base;
+        }
+        exp >>= 1;
+        if (!exp.isZero()) {
+            base *= base;
+        }
+    }
+    return res;
+}
+
+BigInt powMod(BigInt base, BigInt exp, const BigInt& mod) {
+    if (mod <= 0) {
+        throw std::invalid_argument("Modulus must be positive in powMod");
+    }
+    if (exp.isNegative()) {
+        throw std::invalid_argument("Negative exponent in powMod");
+    }
+    base %= mod;
+    if (base.isNegative()) base += mod;
+    if (mod == 1) return BigInt(0);
+
+    BigInt res(1);
+    while (!exp.isZero()) {
+        if (exp.isOdd()) {
+            res = (res * base) % mod;
+        }
+        exp >>= 1;
+        if (!exp.isZero()) {
+            base = (base * base) % mod;
+        }
+    }
+    return res;
+}
+
+BigInt sqrt(const BigInt& n) {
+    if (n.isNegative()) {
+        throw std::domain_error("sqrt of negative BigInt");
+    }
+    if (n.isZero()) return BigInt(0);
+    if (n < 4) return BigInt(1);
+
+    // Good initial guess: 2^ceil(bitLength / 2)
+    size_t bits = n.bitLength();
+    BigInt x = BigInt(1) << static_cast<int64_t>((bits + 1) / 2);
+    BigInt y = (x + n / x) >> 1;
+    while (y < x) {
+        x = std::move(y);
+        y = (x + n / x) >> 1;
+    }
+    return x;
+}
+
+int64_t log2(const BigInt& n) {
+    if (n <= 0) {
+        throw std::domain_error("log2 of non-positive BigInt");
+    }
+    return static_cast<int64_t>(n.bitLength() - 1);
+}
+
+int64_t log10(const BigInt& n) {
+    if (n <= 0) {
+        throw std::domain_error("log10 of non-positive BigInt");
+    }
+    // Fast estimate via bitLength * log10(2), verified by exact string length or pow10
+    return static_cast<int64_t>(n.toString(10).size() - 1);
+}
+
+BigInt logwithbase(const BigInt& val, const BigInt& base) {
+    if (val <= 0 || base <= 1) {
+        throw std::domain_error("Invalid arguments to logwithbase");
+    }
+    if (base == 2) return BigInt(log2(val));
+    int64_t k = 0;
+    BigInt cur(1);
+    while (cur * base <= val) {
+        cur *= base;
+        ++k;
+    }
+    return BigInt(k);
+}
+
+BigInt antilog2(const BigInt& exp) {
+    if (exp.isNegative()) {
+        throw std::invalid_argument("Negative exponent in antilog2");
+    }
+    return BigInt(1) << exp.toInt64();
+}
+
+BigInt antilog10(const BigInt& exp) {
+    return pow(BigInt(10), exp);
+}
+
+BigInt fact(int64_t n) {
+    if (n < 0) {
+        throw std::domain_error("Factorial of negative integer");
+    }
+    BigInt res(1);
+    for (int64_t i = 2; i <= n; ++i) {
+        res *= i;
+    }
+    return res;
+}
+
+BigInt fact(const BigInt& n) {
+    if (n.isNegative()) {
+        throw std::domain_error("Factorial of negative BigInt");
+    }
+    if (n <= 1000000) {
+        return fact(n.toInt64());
+    }
+    throw std::overflow_error("Factorial argument too large");
+}
+
+BigInt reverse(const BigInt& n) {
+    std::string s = n.abs().toString();
+    std::reverse(s.begin(), s.end());
+    BigInt res(s);
+    return n.isNegative() ? -res : res;
+}
+
+bool isPalindrome(const BigInt& n) {
+    std::string s = n.abs().toString();
+    return std::equal(s.begin(), s.begin() + static_cast<std::ptrdiff_t>(s.size() / 2), s.rbegin());
+}
+
+bool isPrime(const BigInt& n) {
+    if (n < 2) return false;
+    static constexpr int small_primes[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
+    for (int p : small_primes) {
+        if (n == p) return true;
+        if ((n % p).isZero()) return false;
+    }
+    BigInt d = n - 1;
+    size_t s = d.trailingZeros();
+    d >>= static_cast<int64_t>(s);
+
+    for (int a : small_primes) {
+        if (BigInt(a) >= n) break;
+        BigInt x = powMod(BigInt(a), d, n);
+        if (x == 1 || x == n - 1) continue;
+        bool composite = true;
+        for (size_t r = 1; r < s; ++r) {
+            x = (x * x) % n;
+            if (x == n - 1) {
+                composite = false;
+                break;
+            }
+        }
+        if (composite) return false;
+    }
+    return true;
+}
+
+} // namespace bignum
