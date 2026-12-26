@@ -687,6 +687,188 @@ struct BenchPromo {
     }
 };
 
+void test_parse_string_comprehensive() {
+    // 1. Valid BigInt strings (decimal, signs, leading zeros, boundaries, radices)
+    CHECK(BigInt("0") == 0);
+    CHECK(BigInt("+0") == 0);
+    CHECK(BigInt("-0") == 0);
+    CHECK(BigInt("00000000000000000000000000") == 0);
+    CHECK(BigInt("-0000000000000000000000000") == 0);
+    CHECK(BigInt("+000123456789") == 123456789);
+    CHECK(BigInt("-000123456789") == -123456789);
+    CHECK(BigInt("+-42") == -42);
+    CHECK(BigInt("--42") == 42);
+    CHECK(BigInt("9999999999999999999").toString() == "9999999999999999999");       // 19 digits (<= 64-bit)
+    CHECK(BigInt("10000000000000000000").toString() == "10000000000000000000");     // 20 digits (128-bit path)
+    CHECK(BigInt("99999999999999999999999999999999999999").toString() ==
+          "99999999999999999999999999999999999999");                                // 38 digits (128-bit max path)
+    CHECK(BigInt("100000000000000000000000000000000000000").toString() ==
+          "100000000000000000000000000000000000000");                               // 39 digits (heap 3 limbs)
+
+    // Radix parsing: base 2, 8, 16, 36
+    CHECK(BigInt("0b11111111", 2) == 255);
+    CHECK(BigInt("-0B101010", 2) == -42);
+    CHECK(BigInt("0xDeadBeef", 16) == BigInt("3735928559"));
+    CHECK(BigInt("-0X10000000000000000", 16) == -(BigInt(1) << 64));
+    CHECK(BigInt("777", 8) == 511);
+    CHECK(BigInt("zzzz", 36) == 36 * 36 * 36 * 36 - 1);
+
+    // Invalid BigInt strings must throw
+    CHECK_THROWS(BigInt(static_cast<const char*>(nullptr)));
+    CHECK_THROWS(BigInt(""));
+    CHECK_THROWS(BigInt("+"));
+    CHECK_THROWS(BigInt("-"));
+    CHECK_THROWS(BigInt(" 123"));
+    CHECK_THROWS(BigInt("123 "));
+    CHECK_THROWS(BigInt("12_34"));
+    CHECK_THROWS(BigInt("12.34"));
+    CHECK_THROWS(BigInt("0x"));
+    CHECK_THROWS(BigInt("0b"));
+    CHECK_THROWS(BigInt("0x1g", 16));
+    CHECK_THROWS(BigInt("123", 1));
+    CHECK_THROWS(BigInt("123", 37));
+
+    // 2. Valid BigDecimal strings (edge decimals, scientific notation, scaling)
+    CHECK(BigDecimal("0").toPlainString() == "0");
+    CHECK(BigDecimal("-0.0000").toPlainString() == "0");
+    CHECK(BigDecimal(".5") == BigDecimal("0.5"));
+    CHECK(BigDecimal("-.5") == BigDecimal("-0.5"));
+    CHECK(BigDecimal("+.25") == BigDecimal("0.25"));
+    CHECK(BigDecimal("5.") == BigDecimal("5"));
+    CHECK(BigDecimal("-5.") == BigDecimal("-5"));
+    CHECK(BigDecimal("000123.45000") == BigDecimal("123.45"));
+    CHECK(BigDecimal("1e5") == BigDecimal(100000));
+    CHECK(BigDecimal("1E-5") == BigDecimal("0.00001"));
+    CHECK(BigDecimal("1.2345e+2") == BigDecimal("123.45"));
+    CHECK(BigDecimal("-0.000123e4") == BigDecimal("-1.23"));
+    CHECK(BigDecimal("0.000e-999999") == 0);
+    std::string long_frac = "0." + std::string(2000, '0') + "12345";
+    BigDecimal lf(long_frac);
+    CHECK(lf.scale() == 2005 && lf.unscaledValue() == 12345 && lf.toPlainString() == long_frac);
+
+    // Invalid BigDecimal strings must throw
+    CHECK_THROWS(BigDecimal(static_cast<const char*>(nullptr)));
+    CHECK_THROWS(BigDecimal(""));
+    CHECK_THROWS(BigDecimal("+"));
+    CHECK_THROWS(BigDecimal("-"));
+    CHECK_THROWS(BigDecimal("."));
+    CHECK_THROWS(BigDecimal("-."));
+    CHECK_THROWS(BigDecimal("1.2.3"));
+    CHECK_THROWS(BigDecimal("1e"));
+    CHECK_THROWS(BigDecimal("1e+"));
+    CHECK_THROWS(BigDecimal("1e1.5"));
+    CHECK_THROWS(BigDecimal("1e99999999999999999999999"));
+    CHECK_THROWS(BigDecimal(" 1.5"));
+    CHECK_THROWS(BigDecimal("1.5 "));
+    CHECK_THROWS(BigDecimal("abc"));
+}
+
+void test_bigdecimal_transcendental_math() {
+    BigDecimal p50 = pi(50);
+    CHECK(p50.toString().rfind("3.1415926535897932384626433832795028841971693993751", 0) == 0);
+
+    BigDecimal huge_angles[4] = {
+        BigDecimal("0.5"),
+        BigDecimal("-2.75"),
+        BigDecimal("12345678901234567890.123456789"),
+        BigDecimal("1e35")
+    };
+    for (int i = 0; i < 4; ++i) {
+        const BigDecimal& x = huge_angles[i];
+        BigDecimal s = sin(x, 34);
+        BigDecimal c = cos(x, 34);
+        BigDecimal t = tan(x, 34);
+        BigDecimal id_err = (s * s + c * c - BigDecimal(1)).abs();
+        CHECK(id_err < BigDecimal("1e-32"));
+        BigDecimal tan_err = (t - s.divide(c, 36, RoundingMode::HALF_EVEN)).abs();
+        CHECK(tan_err < BigDecimal("1e-32"));
+    }
+
+    BigDecimal half_pi = pi(45) / 2;
+    CHECK((sin(half_pi, 30) - BigDecimal(1)).abs() < BigDecimal("1e-29"));
+    CHECK(cos(half_pi, 30).abs() < BigDecimal("1e-29"));
+    CHECK(sin(BigDecimal(0), 20) == 0);
+    CHECK(cos(BigDecimal(0), 20) == 1);
+    CHECK(tan(BigDecimal(0), 20) == 0);
+
+    BigDecimal e1 = exp(BigDecimal(1), 40);
+    CHECK(e1.toString().rfind("2.718281828459045235360287471352662497757", 0) == 0);
+    CHECK((ln(e1, 34) - BigDecimal(1)).abs() < BigDecimal("1e-32"));
+    CHECK((exp(ln(BigDecimal("123456789.87654321"), 40), 34) - BigDecimal("123456789.87654321")).abs() <
+          BigDecimal("1e-25"));
+    CHECK((exp(BigDecimal(-10000), 34)) == 0);
+
+    CHECK((log10(BigDecimal("1e500"), 34) - BigDecimal(500)).abs() < BigDecimal("1e-30"));
+    CHECK((log2(BigDecimal(BigInt(1) << 500), 34) - BigDecimal(500)).abs() < BigDecimal("1e-30"));
+    CHECK_THROWS(ln(BigDecimal(0)));
+    CHECK_THROWS(ln(BigDecimal(-5)));
+    CHECK_THROWS(log10(BigDecimal(-1)));
+    CHECK_THROWS(log2(BigDecimal(0)));
+
+    BigDecimal p_half = pow(BigDecimal(9), BigDecimal("0.5"), 34);
+    CHECK((p_half - BigDecimal(3)).abs() < BigDecimal("1e-32"));
+    BigDecimal p_frac = pow(BigDecimal("2.5"), BigDecimal("3.75"), 34);
+    CHECK((pow(p_frac, 4) - pow(BigDecimal("2.5"), 15)).abs() < BigDecimal("1e-20"));
+
+    BigInt bi_big1 = pow(BigInt(10), BigInt(500));
+    BigInt bi_big2 = bi_big1 + 1;
+    CHECK(big_max(bi_big1, bi_big2) == bi_big2);
+    CHECK(big_min(bi_big1, bi_big2) == bi_big1);
+    BigDecimal bd_big1("1e500"), bd_big2("1e500");
+    bd_big2 += BigDecimal("1e-100");
+    CHECK(big_max(bd_big1, bd_big2) == bd_big2);
+    CHECK(big_min(bd_big1, bd_big2) == bd_big1);
+}
+
+struct BenchParseInt {
+    std::string s;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) {
+            BigInt v(s);
+            h ^= v.toUInt64();
+        }
+        return h;
+    }
+};
+struct BenchParseDec {
+    std::string s;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) {
+            BigDecimal v(s);
+            h ^= v.unscaledValue().toUInt64();
+        }
+        return h;
+    }
+};
+struct BenchTrig {
+    BigDecimal x;
+    int kind;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) {
+            BigDecimal r = (kind == 0) ? sin(x, 34) : (kind == 1 ? cos(x, 34) : tan(x, 34));
+            h ^= r.unscaledValue().toUInt64();
+        }
+        return h;
+    }
+};
+struct BenchLogExpPow {
+    BigDecimal x, y;
+    int kind;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) {
+            BigDecimal r = (kind == 0) ? ln(x, 34)
+                         : (kind == 1 ? log10(x, 34)
+                         : (kind == 2 ? exp(y, 34) : pow(x, y, 34)));
+            h ^= r.unscaledValue().toUInt64();
+        }
+        return h;
+    }
+};
+
 void run_benchmarks() {
     volatile uint64_t sink = 0;
     std::cout << "\n--- Performance Benchmarks (Native Release + LTO) ---\n";
@@ -773,6 +955,23 @@ void run_benchmarks() {
               << std::fixed << std::setprecision(2) << std::setw(8) << dms << " ms | "
               << std::setw(9) << (dms * 1e6 / 20.0) << " ns/op\n";
 
+    std::cout << "\n--- String Parse & Transcendental Math Benchmarks ---\n";
+    bench_case(sink, "Parse BigInt 19-digit (64-bit)", 500000, BenchParseInt{"1234567890123456789"});
+    bench_case(sink, "Parse BigInt 38-digit (128-bit)", 500000, BenchParseInt{"12345678901234567890123456789012345678"});
+    bench_case(sink, "Parse BigInt 500-digit", 10000, BenchParseInt{std::string(500, '7')});
+    bench_case(sink, "Parse BigInt 20k-digit (D&C)", 50, BenchParseInt{std::string(20000, '9')});
+    bench_case(sink, "Parse BigDecimal 30-digit + exp", 200000, BenchParseDec{"-1234567890.123456789012345e-12"});
+    bench_case(sink, "Parse BigDecimal 2000-digit", 2000, BenchParseDec{"123." + std::string(1997, '4')});
+
+    BigDecimal big_angle("1234567890123456789012345.6789");
+    bench_case(sink, "BigDecimal sin(huge 29-digit) @34d", 200, BenchTrig{big_angle, 0});
+    bench_case(sink, "BigDecimal cos(huge 29-digit) @34d", 200, BenchTrig{big_angle, 1});
+    bench_case(sink, "BigDecimal tan(huge 29-digit) @34d", 100, BenchTrig{big_angle, 2});
+    bench_case(sink, "BigDecimal ln(1e100) @34d", 200, BenchLogExpPow{BigDecimal("1e100"), BigDecimal("2.5"), 0});
+    bench_case(sink, "BigDecimal log10(1e500) @34d", 200, BenchLogExpPow{BigDecimal("1e500"), BigDecimal("2.5"), 1});
+    bench_case(sink, "BigDecimal exp(25.5) @34d", 200, BenchLogExpPow{BigDecimal("10"), BigDecimal("25.5"), 2});
+    bench_case(sink, "BigDecimal pow(3.5, 2.5) @34d", 100, BenchLogExpPow{BigDecimal("3.5"), BigDecimal("2.5"), 3});
+
     (void)sink;
 }
 
@@ -783,6 +982,8 @@ int main() {
     std::mt19937_64 rng(0xDEADBEEFCAFEBABEULL);
 
     test_deterministic_edge_cases();
+    test_parse_string_comprehensive();
+    test_bigdecimal_transcendental_math();
     test_adversarial_worst_cases();
 #if defined(__SIZEOF_INT128__)
     test_128bit_hardware_oracle(rng);

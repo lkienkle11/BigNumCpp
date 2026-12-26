@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -161,11 +162,24 @@ void BigDecimal::parse_decimal_string(const char* data, size_t len) {
         if (pos >= len) {
             throw std::invalid_argument("Invalid exponent in BigDecimal");
         }
+        size_t exp_digits_pos = pos;
+        if (data[exp_digits_pos] == '+' || data[exp_digits_pos] == '-') {
+            ++exp_digits_pos;
+        }
+        if (exp_digits_pos >= len) {
+            throw std::invalid_argument("Invalid exponent digits in BigDecimal");
+        }
+        for (size_t i = exp_digits_pos; i < len; ++i) {
+            if (data[i] < '0' || data[i] > '9') {
+                throw std::invalid_argument("Invalid character in BigDecimal exponent");
+            }
+        }
         std::string exp_str(data + pos, len - pos);
         char* endptr = nullptr;
+        errno = 0;
         long long parsed = std::strtoll(exp_str.c_str(), &endptr, 10);
-        if (endptr != exp_str.c_str() + exp_str.size()) {
-            throw std::invalid_argument("Malformed exponent in BigDecimal");
+        if (errno == ERANGE || endptr != exp_str.c_str() + exp_str.size()) {
+            throw std::out_of_range("Exponent overflow in BigDecimal");
         }
         exp_val = static_cast<int64_t>(parsed);
     }

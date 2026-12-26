@@ -47,6 +47,7 @@ add_library(bignum STATIC
     src/bigint_bits.cpp
     src/bigint_math.cpp
     src/bigdecimal.cpp
+    src/bigdecimal_math.cpp
     src/bignum_io.cpp
 )
 
