@@ -16,8 +16,10 @@
 
 #if __cplusplus >= 202002L
 #define BIGNUM_CONSTEXPR_DTOR constexpr
+#define BIGNUM_CONSTEXPR_CXX20 constexpr
 #else
 #define BIGNUM_CONSTEXPR_DTOR
+#define BIGNUM_CONSTEXPR_CXX20
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -118,11 +120,11 @@ private:
         constexpr Storage(uint64_t lo) noexcept : sso{lo, 0} {}
     } storage_;
 
-    BIGNUM_FORCE_INLINE constexpr size_t abs_len() const noexcept {
+    BIGNUM_FORCE_INLINE BIGNUM_CONSTEXPR_CXX20 size_t abs_len() const noexcept {
         return static_cast<size_t>(signed_len_ < 0 ? -signed_len_ : signed_len_);
     }
 
-    BIGNUM_FORCE_INLINE constexpr bool is_inline() const noexcept {
+    BIGNUM_FORCE_INLINE BIGNUM_CONSTEXPR_CXX20 bool is_inline() const noexcept {
         return abs_len() <= kInlineLimbs;
     }
 
@@ -247,14 +249,14 @@ private:
 
 public:
     // Constructors & Destructor
-    constexpr BigInt() noexcept : signed_len_(0), storage_() {}
+    BIGNUM_CONSTEXPR_CXX20 BigInt() noexcept : signed_len_(0), storage_() {}
 
     template <typename T, EnableIfIntegral<T> = 0>
     BIGNUM_FORCE_INLINE BigInt(T value) noexcept : signed_len_(0), storage_() {
         assign_integral_value(value);
     }
 
-    explicit constexpr BigInt(bool value) noexcept
+    explicit BIGNUM_CONSTEXPR_CXX20 BigInt(bool value) noexcept
         : signed_len_(value ? 1 : 0), storage_(value ? 1ULL : 0ULL) {}
 
     BigInt(const char* s);
@@ -351,10 +353,10 @@ public:
 #endif
 
     // State & inspection
-    BIGNUM_NODISCARD constexpr bool isZero() const noexcept { return signed_len_ == 0; }
-    BIGNUM_NODISCARD constexpr bool isNegative() const noexcept { return signed_len_ < 0; }
-    BIGNUM_NODISCARD constexpr bool isPositive() const noexcept { return signed_len_ > 0; }
-    BIGNUM_NODISCARD constexpr int sign() const noexcept {
+    BIGNUM_NODISCARD BIGNUM_CONSTEXPR_CXX20 bool isZero() const noexcept { return signed_len_ == 0; }
+    BIGNUM_NODISCARD BIGNUM_CONSTEXPR_CXX20 bool isNegative() const noexcept { return signed_len_ < 0; }
+    BIGNUM_NODISCARD BIGNUM_CONSTEXPR_CXX20 bool isPositive() const noexcept { return signed_len_ > 0; }
+    BIGNUM_NODISCARD BIGNUM_CONSTEXPR_CXX20 int sign() const noexcept {
         return signed_len_ > 0 ? 1 : (signed_len_ < 0 ? -1 : 0);
     }
     BIGNUM_NODISCARD inline bool isEven() const noexcept {
@@ -369,7 +371,7 @@ public:
     BIGNUM_NODISCARD size_t trailingZeros() const noexcept;
 
     // Conversions
-    BIGNUM_NODISCARD constexpr explicit operator bool() const noexcept { return signed_len_ != 0; }
+    BIGNUM_NODISCARD BIGNUM_CONSTEXPR_CXX20 explicit operator bool() const noexcept { return signed_len_ != 0; }
     BIGNUM_NODISCARD inline int64_t toInt64() const noexcept {
         if (signed_len_ == 0) return 0;
         uint64_t lo = limbs()[0];

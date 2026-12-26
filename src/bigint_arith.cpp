@@ -454,7 +454,7 @@ BigInt BigInt::mul_slow(const BigInt& lhs, const BigInt& rhs) {
         mul_schoolbook(lhs.limbs(), alen, rhs.limbs(), blen, ptr);
     } else {
         size_t max_ab = std::max(alen, blen);
-        size_t scratch_size = max_ab * 7 + 256;
+        size_t scratch_size = max_ab * 10 + 512;
         uint64_t* scratch = new uint64_t[scratch_size];
         mul_karatsuba_arena(lhs.limbs(), alen, rhs.limbs(), blen, ptr, scratch);
         delete[] scratch;

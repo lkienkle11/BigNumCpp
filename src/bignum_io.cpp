@@ -166,7 +166,15 @@ BigInt BigNumIO::deserializeBigInt(const uint8_t* data, size_t size) {
     BigInt res;
     if (len > 0) {
         int sign = slen < 0 ? -1 : 1;
-        res.assign_limbs(sign, reinterpret_cast<const uint64_t*>(data + kHeader), len);
+        if (len <= 16) {
+            uint64_t aligned_buf[16];
+            std::memcpy(aligned_buf, data + kHeader, len * sizeof(uint64_t));
+            res.assign_limbs(sign, aligned_buf, len);
+        } else {
+            uint64_t* aligned_ptr = new uint64_t[len];
+            std::memcpy(aligned_ptr, data + kHeader, len * sizeof(uint64_t));
+            res.assign_owned_heap(sign, aligned_ptr, len, len);
+        }
     }
     return res;
 }
