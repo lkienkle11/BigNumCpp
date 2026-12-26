@@ -12,6 +12,7 @@ import math
 import os
 import platform
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -330,16 +331,34 @@ def compile_oracle(repo_dir: str, out_bin: str) -> None:
         msvc_lib = os.path.join(repo_dir, "build", "Release", "bignum.lib")
         mingw_lib = os.path.join(repo_dir, "build", "libbignum.a")
         if os.path.exists(msvc_lib):
-            oracle_src = os.path.join(os.path.dirname(out_bin), "bignum_oracle.cpp")
+            tmpdir = os.path.dirname(out_bin)
+            oracle_src = os.path.join(tmpdir, "bignum_oracle.cpp")
             with open(oracle_src, "w", encoding="utf-8") as f:
                 f.write(ORACLE_CPP)
             exe_out = out_bin if out_bin.endswith(".exe") else (out_bin + ".exe")
-            cmd = [
-                "cl", "/nologo", "/O2", "/EHsc", "/DNOMINMAX",
-                f"/I{repo_dir}/include", f"/I{repo_dir}",
-                oracle_src, msvc_lib, f"/Fe:{exe_out}",
-            ]
-            subprocess.run(cmd, check=True)
+            if shutil.which("cl"):
+                cmd = [
+                    "cl", "/nologo", "/O2", "/EHsc", "/DNOMINMAX",
+                    f"/I{repo_dir}/include", f"/I{repo_dir}",
+                    oracle_src, msvc_lib, f"/Fe:{exe_out}",
+                ]
+                subprocess.run(cmd, check=True)
+            else:
+                cmake_txt = (
+                    "cmake_minimum_required(VERSION 3.16)\n"
+                    "project(bignum_oracle LANGUAGES CXX)\n"
+                    "set(CMAKE_CXX_STANDARD 11)\n"
+                    "add_executable(bignum_oracle bignum_oracle.cpp)\n"
+                    f"target_include_directories(bignum_oracle PRIVATE \"{repo_dir.replace(os.sep, '/')}/include\" \"{repo_dir.replace(os.sep, '/')}\")\n"
+                    "target_compile_definitions(bignum_oracle PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)\n"
+                    f"target_link_libraries(bignum_oracle PRIVATE \"{msvc_lib.replace(os.sep, '/')}\")\n"
+                )
+                with open(os.path.join(tmpdir, "CMakeLists.txt"), "w", encoding="utf-8") as f:
+                    f.write(cmake_txt)
+                bdir = os.path.join(tmpdir, "cmake_oracle_build")
+                subprocess.run(["cmake", "-S", tmpdir, "-B", bdir, "-A", "x64"], check=True)
+                subprocess.run(["cmake", "--build", bdir, "--config", "Release", "-j"], check=True)
+                shutil.copy2(os.path.join(bdir, "Release", "bignum_oracle.exe"), exe_out)
             return
         lib_path = mingw_lib
     else:
@@ -366,7 +385,8 @@ def main() -> int:
     t_start = time.time()
     repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     with tempfile.TemporaryDirectory() as tmpdir:
-        oracle_bin = os.path.join(tmpdir, "bignum_oracle")
+        exe_name = "bignum_oracle.exe" if platform.system() == "Windows" else "bignum_oracle"
+        oracle_bin = os.path.join(tmpdir, exe_name)
         compile_oracle(repo_dir, oracle_bin)
 
         rng = random.Random(20261226)
