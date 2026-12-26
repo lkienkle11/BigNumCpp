@@ -4,6 +4,7 @@
 #include "bignum/bigdecimal.hpp"
 #include "bignum/bigint.hpp"
 #include "bignum/bignum_io.hpp"
+#include "bignum/bignum_math.hpp"
 #include "bignum/bignum_stl.hpp"
 
 // Primitive-style type aliases at global scope for seamless drop-in usage

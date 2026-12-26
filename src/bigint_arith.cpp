@@ -204,9 +204,16 @@ void mul_schoolbook(const uint64_t* a, size_t alen,
 
 void add_inplace_at(uint64_t* dst, size_t dst_len, size_t offset,
                     const uint64_t* src, size_t src_len) noexcept {
+    while (src_len > 0 && src[src_len - 1] == 0) {
+        --src_len;
+    }
+    if (src_len == 0 || offset >= dst_len) {
+        return;
+    }
+    size_t limit = std::min(src_len, dst_len - offset);
     uint128_t carry = 0;
     size_t i = 0;
-    for (; i < src_len; ++i) {
+    for (; i < limit; ++i) {
         carry += static_cast<uint128_t>(dst[offset + i]) + src[i];
         dst[offset + i] = static_cast<uint64_t>(carry);
         carry >>= 64;
@@ -220,9 +227,16 @@ void add_inplace_at(uint64_t* dst, size_t dst_len, size_t offset,
 
 void sub_inplace(uint64_t* dst, size_t dst_len,
                  const uint64_t* src, size_t src_len) noexcept {
+    while (src_len > 0 && src[src_len - 1] == 0) {
+        --src_len;
+    }
+    if (src_len == 0 || dst_len == 0) {
+        return;
+    }
+    size_t limit = std::min(src_len, dst_len);
     uint64_t borrow = 0;
     size_t i = 0;
-    for (; i < src_len; ++i) {
+    for (; i < limit; ++i) {
         uint64_t di = dst[i];
         uint64_t si = src[i];
         uint64_t d1 = di - si;

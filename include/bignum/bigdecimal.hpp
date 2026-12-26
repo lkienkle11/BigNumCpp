@@ -409,20 +409,10 @@ BIGNUM_NODISCARD inline bool operator>=(F lhs, const BigInt& rhs) {
     return BigDecimal(lhs) >= BigDecimal(rhs);
 }
 
-// Free BigDecimal math helpers
+// Free BigDecimal math helpers (extended trig/log/hyp declared in bignum_math.hpp)
 BIGNUM_NODISCARD BigDecimal abs(const BigDecimal& v);
 BIGNUM_NODISCARD BigDecimal pow(const BigDecimal& base, int64_t exp);
-BIGNUM_NODISCARD BigDecimal pow(const BigDecimal& base, const BigDecimal& exp, int64_t scale = 34);
 BIGNUM_NODISCARD BigDecimal sqrt(const BigDecimal& v, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal pi(int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal exp(const BigDecimal& x, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal ln(const BigDecimal& x, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal log(const BigDecimal& x, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal log2(const BigDecimal& x, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal log10(const BigDecimal& x, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal sin(const BigDecimal& x, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal cos(const BigDecimal& x, int64_t scale = 34);
-BIGNUM_NODISCARD BigDecimal tan(const BigDecimal& x, int64_t scale = 34);
 BIGNUM_NODISCARD BigDecimal floor(const BigDecimal& v);
 BIGNUM_NODISCARD BigDecimal ceil(const BigDecimal& v);
 BIGNUM_NODISCARD BigDecimal round(const BigDecimal& v, int64_t decimal_places = 0,

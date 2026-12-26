@@ -95,5 +95,6 @@ int main() {
             std::cout << "x / y = " << (x / y) << ", x % y = " << (x % y) << "\n";
         }
     }
+    std::cout << "sin(100) = " << bignum::sin("100"_bi, 20) << "\n";
     return 0;
 }

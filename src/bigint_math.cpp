@@ -102,6 +102,20 @@ BigInt sqrt(const BigInt& n) {
     return x;
 }
 
+BigInt cbrt(const BigInt& n) {
+    if (n.isZero()) return BigInt(0);
+    if (n.isNegative()) return -cbrt(-n);
+    if (n < 8) return BigInt(1);
+    size_t bits = n.bitLength();
+    BigInt x = BigInt(1) << static_cast<int64_t>((bits + 2) / 3);
+    while (true) {
+        BigInt y = (x * 2 + n / (x * x)) / 3;
+        if (y >= x) break;
+        x = std::move(y);
+    }
+    return x;
+}
+
 int64_t log2(const BigInt& n) {
     if (n <= 0) {
         throw std::domain_error("log2 of non-positive BigInt");
