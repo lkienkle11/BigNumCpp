@@ -1,0 +1,15 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "CMake: Configure & Build",
+            "type": "shell",
+            "command": "cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": "$gcc"
+        }
+    ]
+}
