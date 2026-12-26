@@ -64,10 +64,10 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
             std: 11
-          - runner: macos-15
+          - runner: macos-latest
             arch: arm64
             std: 11
-          - runner: macos-15
+          - runner: macos-latest
             arch: arm64
             std: 20
     steps:

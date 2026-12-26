@@ -338,7 +338,7 @@ def compile_oracle(repo_dir: str, out_bin: str) -> None:
             exe_out = out_bin if out_bin.endswith(".exe") else (out_bin + ".exe")
             if shutil.which("cl"):
                 cmd = [
-                    "cl", "/nologo", "/O2", "/EHsc", "/DNOMINMAX",
+                    "cl", "/nologo", "/O2", "/MD", "/EHsc", "/DNOMINMAX",
                     f"/I{repo_dir}/include", f"/I{repo_dir}",
                     oracle_src, msvc_lib, f"/Fe:{exe_out}",
                 ]
