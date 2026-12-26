@@ -55,7 +55,7 @@ jobs:
           ./build_no128/bignum_tests
 
   macos:
-    name: macOS (${{ matrix.arch }}, C++${{ matrix.std }})
+    name: macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -63,28 +63,27 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x86_64
-            std: 11
           - runner: macos-latest
             arch: arm64
-            std: 11
-          - runner: macos-latest
-            arch: arm64
-            std: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure & Build (${{ matrix.arch }})
+      - name: Configure, Build & Test C++11 (${{ matrix.arch }})
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }} \
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=11 \
             -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DBIGNUM_PORTABLE=ON
           cmake --build build -j
-
-      - name: Run 101k+ C++ Accuracy & Benchmark Suite
-        run: ./build/bignum_tests
+          ./build/bignum_tests
 
       - name: Run Python Cross-Verification
-        if: matrix.std == 11
         run: python3 tests/python_cross_verify.py
+
+      - name: Configure, Build & Test C++20 (${{ matrix.arch }})
+        run: |
+          cmake -S . -B build_cxx20 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DBIGNUM_PORTABLE=ON
+          cmake --build build_cxx20 -j
+          ./build_cxx20/bignum_tests > /dev/null
 
   windows-msvc:
     name: Windows MSVC (${{ matrix.std }}, ${{ matrix.arch }})
