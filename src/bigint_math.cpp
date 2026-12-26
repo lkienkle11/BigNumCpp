@@ -113,7 +113,24 @@ int64_t log10(const BigInt& n) {
     if (n <= 0) {
         throw std::domain_error("log10 of non-positive BigInt");
     }
-    // Fast estimate via bitLength * log10(2), verified by exact string length or pow10
+    if (n.limbCount() == 1) {
+        uint64_t v = n.toUInt64();
+        int64_t d = 0;
+        while (v >= 10000ULL) { v /= 10000ULL; d += 4; }
+        while (v >= 10ULL) { v /= 10ULL; ++d; }
+        return d;
+    }
+#if defined(__SIZEOF_INT128__)
+    if (n.limbCount() == 2) {
+        uint128_t v = n.toUInt128();
+        int64_t d = 0;
+        while (v >= 10000000000000000000ULL) { v /= 10000000000000000000ULL; d += 19; }
+        uint64_t lo = static_cast<uint64_t>(v);
+        while (lo >= 10000ULL) { lo /= 10000ULL; d += 4; }
+        while (lo >= 10ULL) { lo /= 10ULL; ++d; }
+        return d;
+    }
+#endif
     return static_cast<int64_t>(n.toString(10).size() - 1);
 }
 

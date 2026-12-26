@@ -73,8 +73,8 @@ BigInt BigInt::add_slow(const BigInt& lhs, const BigInt& rhs) {
     int rs = rhs.sign();
     size_t max_len = std::max(alen, blen) + 1;
 
-    if (max_len <= 5) {
-        uint64_t buf[5];
+    if (max_len <= 8) {
+        uint64_t buf[8];
         size_t out_len = 0;
         int out_sign = 1;
         if (ls == rs) {
@@ -134,8 +134,8 @@ BigInt BigInt::sub_slow(const BigInt& lhs, const BigInt& rhs) {
     int rs = -rhs.sign();
     size_t max_len = std::max(alen, blen) + 1;
 
-    if (max_len <= 5) {
-        uint64_t buf[5];
+    if (max_len <= 8) {
+        uint64_t buf[8];
         size_t out_len = 0;
         int out_sign = 1;
         if (ls == rs) {
@@ -264,9 +264,10 @@ size_t add_arrays(const uint64_t* a, size_t alen,
     return i;
 }
 
-void mul_karatsuba(const uint64_t* a, size_t alen,
-                   const uint64_t* b, size_t blen,
-                   uint64_t* out) {
+// Single-arena Karatsuba: zero dynamic allocations inside recursion!
+void mul_karatsuba_arena(const uint64_t* a, size_t alen,
+                         const uint64_t* b, size_t blen,
+                         uint64_t* out, uint64_t* scratch) noexcept {
     while (alen > 0 && a[alen - 1] == 0) --alen;
     while (blen > 0 && b[blen - 1] == 0) --blen;
     if (alen == 0 || blen == 0) {
@@ -283,11 +284,12 @@ void mul_karatsuba(const uint64_t* a, size_t alen,
 
     if (alen >= 2 * blen) {
         std::memset(out, 0, (alen + blen) * sizeof(uint64_t));
-        std::vector<uint64_t> tmp(2 * blen);
+        uint64_t* tmp = scratch;
+        uint64_t* next_scratch = scratch + 2 * blen;
         for (size_t offset = 0; offset < alen; offset += blen) {
             size_t chunk = std::min(blen, alen - offset);
-            mul_karatsuba(a + offset, chunk, b, blen, tmp.data());
-            add_inplace_at(out, alen + blen, offset, tmp.data(), chunk + blen);
+            mul_karatsuba_arena(a + offset, chunk, b, blen, tmp, next_scratch);
+            add_inplace_at(out, alen + blen, offset, tmp, chunk + blen);
         }
         return;
     }
@@ -300,114 +302,54 @@ void mul_karatsuba(const uint64_t* a, size_t alen,
 
     std::memset(out, 0, (alen + blen) * sizeof(uint64_t));
 
-    std::vector<uint64_t> z0(a0_len + b0_len);
-    mul_karatsuba(a, a0_len, b, b0_len, z0.data());
+    // Carve z0, z2, sa, sb, z1 from scratch arena
+    size_t z0_cap = a0_len + b0_len;
+    size_t z2_cap = a1_len + b1_len;
+    size_t sum_cap = half + 1;
 
-    std::vector<uint64_t> z2(a1_len + b1_len);
+    uint64_t* z0 = scratch;
+    uint64_t* z2 = z0 + z0_cap;
+    uint64_t* sa = z2 + z2_cap;
+    uint64_t* sb = sa + sum_cap;
+    uint64_t* z1 = sb + sum_cap;
+
+    size_t sa_len = add_arrays(a, a0_len, a + half, a1_len, sa);
+    size_t sb_len = add_arrays(b, b0_len, b + half, b1_len, sb);
+    size_t z1_cap = sa_len + sb_len;
+    uint64_t* next_scratch = z1 + z1_cap;
+
+    mul_karatsuba_arena(a, a0_len, b, b0_len, z0, next_scratch);
     if (a1_len > 0 && b1_len > 0) {
-        mul_karatsuba(a + half, a1_len, b + half, b1_len, z2.data());
+        mul_karatsuba_arena(a + half, a1_len, b + half, b1_len, z2, next_scratch);
+    } else if (z2_cap > 0) {
+        std::memset(z2, 0, z2_cap * sizeof(uint64_t));
     }
 
-    std::vector<uint64_t> sa(half + 1, 0);
-    std::vector<uint64_t> sb(half + 1, 0);
-    size_t sa_len = add_arrays(a, a0_len, a + half, a1_len, sa.data());
-    size_t sb_len = add_arrays(b, b0_len, b + half, b1_len, sb.data());
-
-    std::vector<uint64_t> z1(sa_len + sb_len, 0);
-    mul_karatsuba(sa.data(), sa_len, sb.data(), sb_len, z1.data());
-    sub_inplace(z1.data(), z1.size(), z0.data(), z0.size());
-    if (!z2.empty()) {
-        sub_inplace(z1.data(), z1.size(), z2.data(), z2.size());
+    mul_karatsuba_arena(sa, sa_len, sb, sb_len, z1, next_scratch);
+    sub_inplace(z1, z1_cap, z0, z0_cap);
+    if (z2_cap > 0) {
+        sub_inplace(z1, z1_cap, z2, z2_cap);
     }
 
-    add_inplace_at(out, alen + blen, 0, z0.data(), z0.size());
-    add_inplace_at(out, alen + blen, half, z1.data(), z1.size());
-    if (!z2.empty()) {
-        add_inplace_at(out, alen + blen, 2 * half, z2.data(), z2.size());
+    add_inplace_at(out, alen + blen, 0, z0, z0_cap);
+    add_inplace_at(out, alen + blen, half, z1, z1_cap);
+    if (z2_cap > 0) {
+        add_inplace_at(out, alen + blen, 2 * half, z2, z2_cap);
     }
 }
 
-} // namespace
-
-BigInt BigInt::mul_slow(const BigInt& lhs, const BigInt& rhs) {
-    if (lhs.signed_len_ == 0 || rhs.signed_len_ == 0) {
-        return BigInt();
-    }
-    size_t alen = lhs.abs_len();
-    size_t blen = rhs.abs_len();
-    size_t out_len = alen + blen;
-    int out_sign = (lhs.sign() == rhs.sign()) ? 1 : -1;
-
-    if (out_len <= 8) {
-        uint64_t buf[8];
-        mul_schoolbook(lhs.limbs(), alen, rhs.limbs(), blen, buf);
-        BigInt res;
-        res.assign_limbs(out_sign, buf, out_len);
-        return res;
-    }
-
-    uint64_t* ptr = new uint64_t[out_len];
-    if (std::min(alen, blen) <= kKaratsubaThreshold) {
-        mul_schoolbook(lhs.limbs(), alen, rhs.limbs(), blen, ptr);
-    } else {
-        mul_karatsuba(lhs.limbs(), alen, rhs.limbs(), blen, ptr);
-    }
-    BigInt res;
-    res.assign_owned_heap(out_sign, ptr, out_len, out_len);
-    return res;
-}
-
-std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& rhs) {
-    if (rhs.signed_len_ == 0) {
-        throw std::domain_error("BigInt division by zero");
-    }
-    if (lhs.signed_len_ == 0) {
-        return std::make_pair(BigInt(), BigInt());
-    }
-
-    size_t alen = lhs.abs_len();
-    size_t blen = rhs.abs_len();
-    const uint64_t* a = lhs.limbs();
-    const uint64_t* b = rhs.limbs();
-
-    int c = cmp_magnitude(a, alen, b, blen);
-    if (c < 0) {
-        return std::make_pair(BigInt(), lhs);
-    }
-
-    int q_sign = (lhs.sign() == rhs.sign()) ? 1 : -1;
-    int r_sign = lhs.sign();
-
-    if (c == 0) {
-        return std::make_pair(BigInt(q_sign), BigInt());
-    }
-
-    if (blen == 1) {
-        uint64_t d = b[0];
-        std::vector<uint64_t> q(alen);
-        uint128_t rem = 0;
-        for (size_t i = alen; i-- > 0;) {
-            uint128_t cur = (rem << 64) | a[i];
-            q[i] = static_cast<uint64_t>(cur / d);
-            rem = cur % d;
-        }
-        BigInt q_res, r_res;
-        q_res.assign_limbs(q_sign, q.data(), alen);
-        uint64_t r64 = static_cast<uint64_t>(rem);
-        r_res.assign_limbs(r_sign, &r64, r64 ? 1 : 0);
-        return std::make_pair(std::move(q_res), std::move(r_res));
-    }
-
+void knuth_divmod_core(const uint64_t* a, size_t alen,
+                       const uint64_t* b, size_t blen,
+                       uint64_t* vn, uint64_t* un,
+                       uint64_t* q, uint64_t* rem) noexcept {
     size_t n = blen;
     size_t m = alen - n;
     int shift = __builtin_clzll(b[n - 1]);
 
-    std::vector<uint64_t> vn(n);
-    std::vector<uint64_t> un(alen + 1, 0);
-
     if (shift == 0) {
-        std::memcpy(vn.data(), b, n * sizeof(uint64_t));
-        std::memcpy(un.data(), a, alen * sizeof(uint64_t));
+        std::memcpy(vn, b, n * sizeof(uint64_t));
+        std::memcpy(un, a, alen * sizeof(uint64_t));
+        un[alen] = 0;
     } else {
         int rshift = 64 - shift;
         uint64_t carry = 0;
@@ -423,7 +365,6 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
         un[alen] = carry;
     }
 
-    std::vector<uint64_t> q(m + 1, 0);
     uint64_t v1 = vn[n - 1];
     uint64_t v0 = vn[n - 2];
 
@@ -476,9 +417,8 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
         q[j] = static_cast<uint64_t>(qhat);
     }
 
-    std::vector<uint64_t> rem(n, 0);
     if (shift == 0) {
-        std::memcpy(rem.data(), un.data(), n * sizeof(uint64_t));
+        std::memcpy(rem, un, n * sizeof(uint64_t));
     } else {
         int lshift = 64 - shift;
         uint64_t carry = 0;
@@ -487,21 +427,126 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
             carry = un[i] << lshift;
         }
     }
+}
+
+} // namespace
+
+BigInt BigInt::mul_slow(const BigInt& lhs, const BigInt& rhs) {
+    if (lhs.signed_len_ == 0 || rhs.signed_len_ == 0) {
+        return BigInt();
+    }
+    size_t alen = lhs.abs_len();
+    size_t blen = rhs.abs_len();
+    size_t out_len = alen + blen;
+    int out_sign = (lhs.sign() == rhs.sign()) ? 1 : -1;
+
+    if (out_len <= 8) {
+        uint64_t buf[8];
+        mul_schoolbook(lhs.limbs(), alen, rhs.limbs(), blen, buf);
+        BigInt res;
+        res.assign_limbs(out_sign, buf, out_len);
+        return res;
+    }
+
+    uint64_t* ptr = new uint64_t[out_len];
+    if (std::min(alen, blen) <= kKaratsubaThreshold) {
+        mul_schoolbook(lhs.limbs(), alen, rhs.limbs(), blen, ptr);
+    } else {
+        size_t max_ab = std::max(alen, blen);
+        size_t scratch_size = max_ab * 7 + 256;
+        uint64_t* scratch = new uint64_t[scratch_size];
+        mul_karatsuba_arena(lhs.limbs(), alen, rhs.limbs(), blen, ptr, scratch);
+        delete[] scratch;
+    }
+    BigInt res;
+    res.assign_owned_heap(out_sign, ptr, out_len, out_len);
+    return res;
+}
+
+std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& rhs) {
+    if (rhs.signed_len_ == 0) {
+        throw std::domain_error("BigInt division by zero");
+    }
+    if (lhs.signed_len_ == 0) {
+        return std::make_pair(BigInt(), BigInt());
+    }
+
+    size_t alen = lhs.abs_len();
+    size_t blen = rhs.abs_len();
+    const uint64_t* a = lhs.limbs();
+    const uint64_t* b = rhs.limbs();
+
+    int c = cmp_magnitude(a, alen, b, blen);
+    if (c < 0) {
+        return std::make_pair(BigInt(), lhs);
+    }
+
+    int q_sign = (lhs.sign() == rhs.sign()) ? 1 : -1;
+    int r_sign = lhs.sign();
+
+    if (c == 0) {
+        return std::make_pair(BigInt(q_sign), BigInt());
+    }
+
+    if (blen == 1) {
+        uint64_t d = b[0];
+        if (alen <= 8) {
+            uint64_t qbuf[8];
+            uint128_t rem = 0;
+            for (size_t i = alen; i-- > 0;) {
+                uint128_t cur = (rem << 64) | a[i];
+                qbuf[i] = static_cast<uint64_t>(cur / d);
+                rem = cur % d;
+            }
+            BigInt q_res, r_res;
+            q_res.assign_limbs(q_sign, qbuf, alen);
+            uint64_t r64 = static_cast<uint64_t>(rem);
+            r_res.assign_limbs(r_sign, &r64, r64 ? 1 : 0);
+            return std::make_pair(std::move(q_res), std::move(r_res));
+        }
+        uint64_t* q_ptr = new uint64_t[alen];
+        uint128_t rem = 0;
+        for (size_t i = alen; i-- > 0;) {
+            uint128_t cur = (rem << 64) | a[i];
+            q_ptr[i] = static_cast<uint64_t>(cur / d);
+            rem = cur % d;
+        }
+        BigInt q_res, r_res;
+        q_res.assign_owned_heap(q_sign, q_ptr, alen, alen);
+        uint64_t r64 = static_cast<uint64_t>(rem);
+        r_res.assign_limbs(r_sign, &r64, r64 ? 1 : 0);
+        return std::make_pair(std::move(q_res), std::move(r_res));
+    }
+
+    size_t n = blen;
+    size_t m = alen - n;
+    size_t q_len = m + 1;
+
+    // Stack fast-path up to 512-bit (8 limbs): zero heap allocations!
+    if (alen <= 8) {
+        uint64_t vn[8], un[9], q[8], rem[8];
+        knuth_divmod_core(a, alen, b, blen, vn, un, q, rem);
+        BigInt q_res, r_res;
+        q_res.assign_limbs(q_sign, q, q_len);
+        r_res.assign_limbs(r_sign, rem, n);
+        return std::make_pair(std::move(q_res), std::move(r_res));
+    }
+
+    // Single heap scratch for vn + un + q + rem
+    size_t total = n + (alen + 1) + q_len + n;
+    uint64_t* arena = new uint64_t[total];
+    uint64_t* vn = arena;
+    uint64_t* un = vn + n;
+    uint64_t* q = un + (alen + 1);
+    uint64_t* rem = q + q_len;
+
+    knuth_divmod_core(a, alen, b, blen, vn, un, q, rem);
 
     BigInt q_res, r_res;
-    q_res.assign_limbs(q_sign, q.data(), m + 1);
-    r_res.assign_limbs(r_sign, rem.data(), n);
+    q_res.assign_limbs(q_sign, q, q_len);
+    r_res.assign_limbs(r_sign, rem, n);
+    delete[] arena;
     return std::make_pair(std::move(q_res), std::move(r_res));
-}
-
-BigInt& BigInt::operator+=(const BigInt& rhs) {
-    *this = *this + rhs;
-    return *this;
-}
-
-BigInt& BigInt::operator-=(const BigInt& rhs) {
-    *this = *this - rhs;
-    return *this;
 }
 
 BigInt& BigInt::operator*=(const BigInt& rhs) {

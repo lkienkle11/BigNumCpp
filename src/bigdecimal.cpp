@@ -29,7 +29,7 @@ void BigDecimal::setDefaultScale(int64_t scale) {
 }
 
 namespace {
-const int64_t kPow10CacheMax = 128;
+const int64_t kPow10CacheMax = 256;
 
 std::array<BigInt, kPow10CacheMax + 1> make_pow10_table() {
     std::array<BigInt, kPow10CacheMax + 1> arr;
@@ -301,6 +301,27 @@ BigDecimal BigDecimal::stripTrailingZeros() const {
     if (scale_ == 0) return *this;
     BigInt u = unscaled_;
     int64_t s = scale_;
+    const uint64_t k10e18 = 1000000000000000000ULL; // 10^18 < 2^60
+    const uint64_t k10e9 = 1000000000ULL;
+    const uint64_t k10e4 = 10000ULL;
+    while (s >= 18) {
+        std::pair<BigInt, BigInt> qr = divmod(u, BigInt(k10e18));
+        if (!qr.second.isZero()) break;
+        u = std::move(qr.first);
+        s -= 18;
+    }
+    while (s >= 9) {
+        std::pair<BigInt, BigInt> qr = divmod(u, BigInt(k10e9));
+        if (!qr.second.isZero()) break;
+        u = std::move(qr.first);
+        s -= 9;
+    }
+    while (s >= 4) {
+        std::pair<BigInt, BigInt> qr = divmod(u, BigInt(k10e4));
+        if (!qr.second.isZero()) break;
+        u = std::move(qr.first);
+        s -= 4;
+    }
     while (s > 0 && (u % 10).isZero()) {
         u /= 10;
         --s;
@@ -550,9 +571,13 @@ BigDecimal operator/(const BigDecimal& lhs, const BigDecimal& rhs) {
     }
     if (lhs.isZero()) return BigDecimal();
 
-    int64_t d_rhs = log10(rhs.unscaled_.abs());
-    int64_t d_lhs = log10(lhs.unscaled_.abs());
-    int64_t extra_sig = (d_rhs > d_lhs) ? (d_rhs - d_lhs) : 0;
+    // Fast O(1) upper-bound decimal digit difference via bitLength (no toString conversion!)
+    uint64_t rhs_bits = static_cast<uint64_t>(rhs.unscaled_.bitLength());
+    uint64_t lhs_bits = static_cast<uint64_t>(lhs.unscaled_.bitLength());
+    int64_t extra_sig = 0;
+    if (rhs_bits > lhs_bits) {
+        extra_sig = static_cast<int64_t>(((rhs_bits - lhs_bits) * 30103ULL) / 100000ULL + 1ULL);
+    }
     int64_t target_scale =
         std::max<int64_t>({lhs.scale_ - rhs.scale_,
                            BigDecimal::default_div_scale_ + extra_sig,
@@ -565,18 +590,6 @@ BigDecimal operator%(const BigDecimal& lhs, const BigDecimal& rhs) {
     return lhs - q * rhs;
 }
 
-BigDecimal& BigDecimal::operator+=(const BigDecimal& rhs) {
-    *this = *this + rhs;
-    return *this;
-}
-BigDecimal& BigDecimal::operator-=(const BigDecimal& rhs) {
-    *this = *this - rhs;
-    return *this;
-}
-BigDecimal& BigDecimal::operator*=(const BigDecimal& rhs) {
-    *this = *this * rhs;
-    return *this;
-}
 BigDecimal& BigDecimal::operator/=(const BigDecimal& rhs) {
     *this = *this / rhs;
     return *this;
@@ -586,14 +599,11 @@ BigDecimal& BigDecimal::operator%=(const BigDecimal& rhs) {
     return *this;
 }
 
-int BigDecimal::compare(const BigDecimal& rhs) const {
+int BigDecimal::compare_slow(const BigDecimal& rhs) const {
     int ls = sign();
     int rs = rhs.sign();
     if (ls != rs) return ls < rs ? -1 : 1;
     if (ls == 0) return 0;
-    if (scale_ == rhs.scale_) {
-        return unscaled_.compare(rhs.unscaled_);
-    }
     if (scale_ < rhs.scale_) {
         BigInt scaled = unscaled_ * BigDecimal::pow10_cached(rhs.scale_ - scale_);
         return scaled.compare(rhs.unscaled_);

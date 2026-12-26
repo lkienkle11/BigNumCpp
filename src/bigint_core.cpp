@@ -23,7 +23,6 @@ int digit_val(char ch) noexcept {
     return -1;
 }
 
-// Fast C++11 uint64_t decimal formatter (returns pointer past end of written digits in buf[24])
 size_t u64_to_dec(uint64_t v, char* buf) noexcept {
     char tmp[24];
     size_t n = 0;
@@ -49,15 +48,15 @@ void mul_add_scalar(std::vector<uint64_t>& limbs, uint64_t mul, uint64_t add) {
     }
 }
 
-uint64_t divmod_scalar_inplace(std::vector<uint64_t>& limbs, uint64_t divisor) {
+uint64_t divmod_scalar_inplace_raw(uint64_t* limbs, size_t& len, uint64_t divisor) noexcept {
     uint128_t rem = 0;
-    for (size_t i = limbs.size(); i-- > 0;) {
+    for (size_t i = len; i-- > 0;) {
         uint128_t cur = (rem << 64) | limbs[i];
         limbs[i] = static_cast<uint64_t>(cur / divisor);
         rem = cur % divisor;
     }
-    while (!limbs.empty() && limbs.back() == 0) {
-        limbs.pop_back();
+    while (len > 0 && limbs[len - 1] == 0) {
+        --len;
     }
     return static_cast<uint64_t>(rem);
 }
@@ -236,34 +235,6 @@ BigInt& BigInt::operator=(std::string_view sv) {
 }
 #endif
 
-BigInt& BigInt::operator=(const BigInt& other) {
-    if (this != &other) {
-        copy_from(other);
-    }
-    return *this;
-}
-
-BigInt& BigInt::operator=(BigInt&& other) noexcept {
-    if (this != &other) {
-        if (!is_inline()) {
-            delete[] storage_.heap.ptr;
-        }
-        if (other.is_inline()) {
-            signed_len_ = other.signed_len_;
-            storage_.sso[0] = other.storage_.sso[0];
-            storage_.sso[1] = other.storage_.sso[1];
-        } else {
-            signed_len_ = other.signed_len_;
-            storage_.heap.ptr = other.storage_.heap.ptr;
-            storage_.heap.cap = other.storage_.heap.cap;
-        }
-        other.signed_len_ = 0;
-        other.storage_.sso[0] = 0;
-        other.storage_.sso[1] = 0;
-    }
-    return *this;
-}
-
 BigInt& BigInt::operator=(const char* s) {
     if (!s) {
         throw std::invalid_argument("Null pointer assigned to BigInt");
@@ -312,6 +283,19 @@ void BigInt::parse_decimal(const char* data, size_t len) {
         assign_limbs(sign, &val, 1);
         return;
     }
+
+#if defined(__SIZEOF_INT128__)
+    if (digits <= 38) {
+        uint128_t val = 0;
+        for (size_t i = pos; i < len; ++i) {
+            val = val * 10 + static_cast<uint64_t>(data[i] - '0');
+        }
+        if (!is_inline()) delete[] storage_.heap.ptr;
+        signed_len_ = 0;
+        set_inline_u128(sign < 0, val);
+        return;
+    }
+#endif
 
     std::vector<uint64_t> limbs;
     limbs.reserve((digits + 18) / 19);
@@ -412,69 +396,33 @@ int BigInt::cmp_magnitude(const uint64_t* a, size_t alen,
     return 0;
 }
 
-int BigInt::compare(const BigInt& rhs) const noexcept {
+int BigInt::compare_slow(const BigInt& rhs) const noexcept {
     int ls = sign();
     int rs = rhs.sign();
-    if (ls != rs) {
-        return ls < rs ? -1 : 1;
-    }
-    if (ls == 0) {
-        return 0;
-    }
+    if (ls != rs) return ls < rs ? -1 : 1;
+    if (ls == 0) return 0;
     int c = cmp_magnitude(limbs(), abs_len(), rhs.limbs(), rhs.abs_len());
     return (ls > 0) ? c : -c;
 }
 
-bool operator==(const BigInt& lhs, const BigInt& rhs) noexcept {
-    if (lhs.signed_len_ != rhs.signed_len_) {
-        return false;
-    }
+bool BigInt::eq_slow(const BigInt& lhs, const BigInt& rhs) noexcept {
     size_t len = lhs.abs_len();
-    if (len == 0) return true;
     const uint64_t* a = lhs.limbs();
     const uint64_t* b = rhs.limbs();
-    for (size_t i = 0; i < len; ++i) {
-        if (a[i] != b[i]) return false;
-    }
-    return true;
+    return std::memcmp(a, b, len * sizeof(uint64_t)) == 0;
 }
 
-int64_t BigInt::toInt64() const noexcept {
-    if (signed_len_ == 0) return 0;
-    uint64_t lo = limbs()[0];
-    if (signed_len_ < 0) {
-        return static_cast<int64_t>(0ULL - lo);
-    }
-    return static_cast<int64_t>(lo);
+BigInt BigInt::neg_slow(const BigInt& v) {
+    BigInt res(v);
+    res.signed_len_ = -res.signed_len_;
+    return res;
 }
 
-uint64_t BigInt::toUInt64() const noexcept {
-    if (signed_len_ == 0) return 0;
-    uint64_t lo = limbs()[0];
-    return signed_len_ < 0 ? (0ULL - lo) : lo;
+BigInt BigInt::abs_slow(const BigInt& v) {
+    BigInt res(v);
+    if (res.signed_len_ < 0) res.signed_len_ = -res.signed_len_;
+    return res;
 }
-
-#if defined(__SIZEOF_INT128__)
-int128_t BigInt::toInt128() const noexcept {
-    if (signed_len_ == 0) return 0;
-    const uint64_t* p = limbs();
-    uint128_t mag = p[0];
-    if (abs_len() >= 2) {
-        mag |= (static_cast<uint128_t>(p[1]) << 64);
-    }
-    return signed_len_ < 0 ? static_cast<int128_t>(0 - mag) : static_cast<int128_t>(mag);
-}
-
-uint128_t BigInt::toUInt128() const noexcept {
-    if (signed_len_ == 0) return 0;
-    const uint64_t* p = limbs();
-    uint128_t mag = p[0];
-    if (abs_len() >= 2) {
-        mag |= (static_cast<uint128_t>(p[1]) << 64);
-    }
-    return signed_len_ < 0 ? (0 - mag) : mag;
-}
-#endif
 
 double BigInt::toDouble() const noexcept {
     if (signed_len_ == 0) return 0.0;
@@ -550,6 +498,7 @@ std::string BigInt::toString(int base) const {
         return out;
     }
 
+    // Zero-allocation fast-paths for 1-limb and 2-limb decimal
     if (base == 10 && len == 1) {
         char buf[32];
         size_t idx = 0;
@@ -558,13 +507,62 @@ std::string BigInt::toString(int base) const {
         return std::string(buf, idx);
     }
 
+#if defined(__SIZEOF_INT128__)
+    if (base == 10 && len == 2) {
+        uint128_t v = inline_mag128();
+        uint64_t chunks[3];
+        size_t nc = 0;
+        while (v > 0) {
+            chunks[nc++] = static_cast<uint64_t>(v % kDecChunkBase);
+            v /= kDecChunkBase;
+        }
+        char buf[48];
+        size_t idx = 0;
+        if (neg) buf[idx++] = '-';
+        idx += u64_to_dec(chunks[nc - 1], buf + idx);
+        for (size_t i = nc - 1; i-- > 0;) {
+            char cbuf[24];
+            size_t dlen = u64_to_dec(chunks[i], cbuf);
+            for (size_t z = 0; z < kDecChunkDigits - dlen; ++z) buf[idx++] = '0';
+            std::memcpy(buf + idx, cbuf, dlen);
+            idx += dlen;
+        }
+        return std::string(buf, idx);
+    }
+#endif
+
+    // Stack buffer up to 16 limbs (1024-bit) to avoid heap allocations
+    if (base == 10 && len <= 16) {
+        uint64_t tmp[16];
+        std::memcpy(tmp, p, len * sizeof(uint64_t));
+        size_t cur_len = len;
+        uint64_t chunks[24];
+        size_t nc = 0;
+        while (cur_len > 0) {
+            chunks[nc++] = divmod_scalar_inplace_raw(tmp, cur_len, kDecChunkBase);
+        }
+        std::string out;
+        out.reserve(nc * kDecChunkDigits + (neg ? 1 : 0));
+        if (neg) out.push_back('-');
+        char buf[24];
+        size_t dlen = u64_to_dec(chunks[nc - 1], buf);
+        out.append(buf, dlen);
+        for (size_t i = nc - 1; i-- > 0;) {
+            dlen = u64_to_dec(chunks[i], buf);
+            out.append(kDecChunkDigits - dlen, '0');
+            out.append(buf, dlen);
+        }
+        return out;
+    }
+
     std::vector<uint64_t> tmp(p, p + len);
+    size_t cur_len = tmp.size();
 
     if (base == 10) {
         std::vector<uint64_t> chunks;
         chunks.reserve(len + 1);
-        while (!tmp.empty()) {
-            chunks.push_back(divmod_scalar_inplace(tmp, kDecChunkBase));
+        while (cur_len > 0) {
+            chunks.push_back(divmod_scalar_inplace_raw(tmp.data(), cur_len, kDecChunkBase));
         }
         std::string out;
         out.reserve(chunks.size() * kDecChunkDigits + (neg ? 1 : 0));
@@ -582,8 +580,8 @@ std::string BigInt::toString(int base) const {
 
     static const char kDigits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
     std::string rev;
-    while (!tmp.empty()) {
-        uint64_t r = divmod_scalar_inplace(tmp, static_cast<uint64_t>(base));
+    while (cur_len > 0) {
+        uint64_t r = divmod_scalar_inplace_raw(tmp.data(), cur_len, static_cast<uint64_t>(base));
         rev.push_back(kDigits[r]);
     }
     if (neg) rev.push_back('-');
@@ -603,42 +601,6 @@ size_t BigInt::hashCode() const noexcept {
         h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     }
     return static_cast<size_t>(h);
-}
-
-BigInt BigInt::abs() const {
-    BigInt res = *this;
-    if (res.signed_len_ < 0) {
-        res.signed_len_ = -res.signed_len_;
-    }
-    return res;
-}
-
-BigInt BigInt::operator-() const {
-    BigInt res = *this;
-    res.signed_len_ = -res.signed_len_;
-    return res;
-}
-
-BigInt& BigInt::operator++() {
-    *this += 1;
-    return *this;
-}
-
-BigInt BigInt::operator++(int) {
-    BigInt old = *this;
-    *this += 1;
-    return old;
-}
-
-BigInt& BigInt::operator--() {
-    *this -= 1;
-    return *this;
-}
-
-BigInt BigInt::operator--(int) {
-    BigInt old = *this;
-    *this -= 1;
-    return old;
 }
 
 std::ostream& operator<<(std::ostream& os, const BigInt& v) {

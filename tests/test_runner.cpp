@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -425,6 +426,205 @@ void test_bigdecimal_invariants(std::mt19937_64& rng) {
     }
 }
 
+template <typename Fn>
+void bench_case(volatile uint64_t& sink, const char* name, int iters, Fn fn) {
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    uint64_t acc = fn(iters);
+    std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+    sink ^= acc;
+    double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
+    double ns_per_op = ns / static_cast<double>(iters);
+    double ms_total = ns / 1e6;
+    std::cout << "  " << std::left << std::setw(38) << name
+              << std::right << std::setw(8) << iters << " ops | "
+              << std::fixed << std::setprecision(2) << std::setw(8) << ms_total << " ms | "
+              << std::setw(9) << ns_per_op << " ns/op\n";
+}
+
+struct BenchAdd64 {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        BigInt acc = a;
+        for (int i = 0; i < n; ++i) acc += b;
+        return acc.toUInt64();
+    }
+};
+struct BenchMul64 {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= (a * b).toUInt64();
+        return h;
+    }
+};
+struct BenchAddSub128 {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        BigInt x = a;
+        for (int i = 0; i < n; ++i) { x += b; x -= b; }
+        return x.toUInt64();
+    }
+};
+struct BenchDiv128 {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        BigInt x = a;
+        for (int i = 0; i < n; ++i) { h ^= (x / b).toUInt64(); ++x; }
+        return h;
+    }
+};
+struct BenchBit128 {
+    BigInt a, b, c;
+    uint64_t operator()(int n) const {
+        BigInt x = a;
+        for (int i = 0; i < n; ++i) x = (x ^ b) | ((x & c) << 3);
+        return x.toUInt64();
+    }
+};
+struct BenchCmp128 {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        uint64_t cnt = 0;
+        for (int i = 0; i < n; ++i) cnt += (a < b) ? 1ULL : 0ULL;
+        return cnt;
+    }
+};
+struct BenchMulBig {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= (a * b).toUInt64();
+        return h;
+    }
+};
+struct BenchDivBig {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= divmod(a, b).first.toUInt64();
+        return h;
+    }
+};
+struct BenchGcdBig {
+    BigInt a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= gcd(a, b).toUInt64();
+        return h;
+    }
+};
+struct BenchSqrtBig {
+    BigInt a;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= sqrt(a).toUInt64();
+        return h;
+    }
+};
+struct BenchToStrBig {
+    BigInt a;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h += a.toString().size();
+        return h;
+    }
+};
+struct BenchDecAddSame {
+    BigDecimal a, b;
+    uint64_t operator()(int n) const {
+        BigDecimal acc = a;
+        for (int i = 0; i < n; ++i) acc += b;
+        return acc.unscaledValue().toUInt64();
+    }
+};
+struct BenchDecAddMixed {
+    BigDecimal a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= (a + b).unscaledValue().toUInt64();
+        return h;
+    }
+};
+struct BenchDecMul {
+    BigDecimal a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= (a * b).unscaledValue().toUInt64();
+        return h;
+    }
+};
+struct BenchDecDiv {
+    BigDecimal a, b;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= (a / b).unscaledValue().toUInt64();
+        return h;
+    }
+};
+struct BenchDecSqrt {
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        BigDecimal two(2);
+        for (int i = 0; i < n; ++i) h ^= sqrt(two, 50).unscaledValue().toUInt64();
+        return h;
+    }
+};
+struct BenchPromo {
+    BigInt a;
+    uint64_t operator()(int n) const {
+        uint64_t h = 0;
+        for (int i = 0; i < n; ++i) h ^= (a + 0.125).unscaledValue().toUInt64();
+        return h;
+    }
+};
+
+void run_benchmarks() {
+    volatile uint64_t sink = 0;
+    std::cout << "\n--- Performance Benchmarks (Native Release + LTO) ---\n";
+
+    const BigInt a64(12345678901234567LL);
+    const BigInt b64(98765432109876543LL);
+    const BigInt a128 = (BigInt(1) << 100) + 123456789ULL;
+    const BigInt b128 = (BigInt(1) << 95) + 987654321ULL;
+
+    bench_case(sink, "BigInt 64-bit add (+=)", 1000000, BenchAdd64{a64, b64});
+    bench_case(sink, "BigInt 64-bit mul (64x64->128)", 1000000, BenchMul64{a64, b64});
+    bench_case(sink, "BigInt 128-bit add/sub", 1000000, BenchAddSub128{a128, b128});
+    bench_case(sink, "BigInt 128-bit divmod", 500000, BenchDiv128{a128, b128});
+    bench_case(sink, "BigInt 128-bit bitwise (&, |, ^, <<)", 1000000, BenchBit128{a128, b128, b64});
+    bench_case(sink, "BigInt 128-bit compare (<)", 1000000, BenchCmp128{a128, b128});
+
+    BigInt a512 = pow(BigInt(3), BigInt(320));
+    BigInt b512 = pow(BigInt(5), BigInt(210));
+    BigInt a2048 = pow(BigInt(7), BigInt(730));
+    BigInt b2048 = pow(BigInt(11), BigInt(590));
+    BigInt a4096 = pow(BigInt(13), BigInt(1100));
+    BigInt b4096 = pow(BigInt(17), BigInt(1000));
+
+    bench_case(sink, "BigInt 512-bit mul", 50000, BenchMulBig{a512, b512});
+    bench_case(sink, "BigInt 512-bit div (stack Knuth)", 50000, BenchDivBig{a512, b512});
+    bench_case(sink, "BigInt 2048-bit mul (Karatsuba)", 5000, BenchMulBig{a2048, b2048});
+    bench_case(sink, "BigInt 4096-bit mul (Karatsuba arena)", 2000, BenchMulBig{a4096, b4096});
+    bench_case(sink, "BigInt 2048-bit divmod", 5000, BenchDivBig{a4096, b2048});
+    bench_case(sink, "BigInt 1024-bit gcd (Binary Stein)", 5000, BenchGcdBig{a512, b512});
+    bench_case(sink, "BigInt 1024-bit sqrt (Newton)", 2000, BenchSqrtBig{a512});
+    bench_case(sink, "BigInt 512-bit toString(10)", 20000, BenchToStrBig{a512});
+
+    BigDecimal d1("123456789012345.6789012345");
+    BigDecimal d2("987654321098765.4321098765");
+    BigDecimal d3("0.0001234567890123456789");
+
+    bench_case(sink, "BigDecimal add same-scale (+=)", 500000, BenchDecAddSame{d1, d2});
+    bench_case(sink, "BigDecimal add mixed-scale (+)", 200000, BenchDecAddMixed{d1, d3});
+    bench_case(sink, "BigDecimal mul (*)", 200000, BenchDecMul{d1, d2});
+    bench_case(sink, "BigDecimal div (34-digit precision)", 20000, BenchDecDiv{d1, d2});
+    bench_case(sink, "BigDecimal sqrt(2, 50 digits)", 2000, BenchDecSqrt{});
+    bench_case(sink, "BigInt + double promotion", 200000, BenchPromo{a64});
+
+    (void)sink;
+}
+
 } // namespace
 
 int main() {
@@ -444,7 +644,9 @@ int main() {
     std::cout << "===========================================\n";
     std::cout << "ALL BIGNUM TESTS PASSED! (C++ standard: " << __cplusplus << ")\n";
     std::cout << "Total verified assertions/cases: " << g_checks << "\n";
-    std::cout << "Elapsed time: " << ms << " ms\n";
+    std::cout << "Test suite elapsed time: " << ms << " ms\n";
     std::cout << "===========================================\n";
+
+    run_benchmarks();
     return 0;
 }

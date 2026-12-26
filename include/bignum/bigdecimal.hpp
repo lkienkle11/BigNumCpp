@@ -35,6 +35,7 @@ private:
     static BigInt round_div(const BigInt& num, const BigInt& den, RoundingMode mode);
     void parse_decimal_string(const char* data, size_t len);
     void normalize_zero() noexcept;
+    int compare_slow(const BigDecimal& rhs) const;
 
     friend struct BigNumIO;
 
@@ -84,7 +85,12 @@ public:
     BIGNUM_NODISCARD const BigInt& unscaledValue() const noexcept { return unscaled_; }
     BIGNUM_NODISCARD int64_t scale() const noexcept { return scale_; }
     BIGNUM_NODISCARD bool isInteger() const;
-    BIGNUM_NODISCARD int compare(const BigDecimal& rhs) const;
+    BIGNUM_NODISCARD inline int compare(const BigDecimal& rhs) const {
+        if (BIGNUM_LIKELY(scale_ == rhs.scale_)) {
+            return unscaled_.compare(rhs.unscaled_);
+        }
+        return compare_slow(rhs);
+    }
 
     // Transformations & Rounding
     BIGNUM_NODISCARD BigDecimal abs() const;
@@ -125,10 +131,39 @@ public:
     BigDecimal& operator--();
     BigDecimal operator--(int);
 
-    // Compound assignment
-    BigDecimal& operator+=(const BigDecimal& rhs);
-    BigDecimal& operator-=(const BigDecimal& rhs);
-    BigDecimal& operator*=(const BigDecimal& rhs);
+    // Compound assignment (in-place fast-paths when scales match)
+    inline BigDecimal& operator+=(const BigDecimal& rhs) {
+        if (BIGNUM_LIKELY(scale_ == rhs.scale_)) {
+            unscaled_ += rhs.unscaled_;
+            if (unscaled_.isZero()) scale_ = 0;
+            return *this;
+        }
+        *this = *this + rhs;
+        return *this;
+    }
+
+    inline BigDecimal& operator-=(const BigDecimal& rhs) {
+        if (BIGNUM_LIKELY(scale_ == rhs.scale_)) {
+            unscaled_ -= rhs.unscaled_;
+            if (unscaled_.isZero()) scale_ = 0;
+            return *this;
+        }
+        *this = *this - rhs;
+        return *this;
+    }
+
+    inline BigDecimal& operator*=(const BigDecimal& rhs) {
+        if (unscaled_.isZero() || rhs.unscaled_.isZero()) {
+            unscaled_ = BigInt();
+            scale_ = 0;
+            return *this;
+        }
+        unscaled_ *= rhs.unscaled_;
+        scale_ += rhs.scale_;
+        normalize_zero();
+        return *this;
+    }
+
     BigDecimal& operator/=(const BigDecimal& rhs);
     BigDecimal& operator%=(const BigDecimal& rhs);
 
