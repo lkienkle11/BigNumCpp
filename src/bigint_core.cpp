@@ -1,7 +1,6 @@
 #include "bignum/bigint.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cstring>
 #include <istream>
 #include <ostream>
@@ -14,8 +13,8 @@ static_assert(sizeof(BigInt) == 24, "BigInt must remain 24 bytes");
 
 namespace {
 
-constexpr uint64_t kDecChunkBase = 10000000000000000000ULL; // 10^19
-constexpr int kDecChunkDigits = 19;
+const uint64_t kDecChunkBase = 10000000000000000000ULL; // 10^19
+const int kDecChunkDigits = 19;
 
 int digit_val(char ch) noexcept {
     if (ch >= '0' && ch <= '9') return ch - '0';
@@ -24,10 +23,24 @@ int digit_val(char ch) noexcept {
     return -1;
 }
 
+// Fast C++11 uint64_t decimal formatter (returns pointer past end of written digits in buf[24])
+size_t u64_to_dec(uint64_t v, char* buf) noexcept {
+    char tmp[24];
+    size_t n = 0;
+    do {
+        tmp[n++] = static_cast<char>('0' + (v % 10ULL));
+        v /= 10ULL;
+    } while (v > 0);
+    for (size_t i = 0; i < n; ++i) {
+        buf[i] = tmp[n - 1 - i];
+    }
+    return n;
+}
+
 void mul_add_scalar(std::vector<uint64_t>& limbs, uint64_t mul, uint64_t add) {
-    unsigned __int128 carry = add;
+    uint128_t carry = add;
     for (size_t i = 0; i < limbs.size(); ++i) {
-        unsigned __int128 cur = static_cast<unsigned __int128>(limbs[i]) * mul + carry;
+        uint128_t cur = static_cast<uint128_t>(limbs[i]) * mul + carry;
         limbs[i] = static_cast<uint64_t>(cur);
         carry = cur >> 64;
     }
@@ -37,9 +50,9 @@ void mul_add_scalar(std::vector<uint64_t>& limbs, uint64_t mul, uint64_t add) {
 }
 
 uint64_t divmod_scalar_inplace(std::vector<uint64_t>& limbs, uint64_t divisor) {
-    unsigned __int128 rem = 0;
+    uint128_t rem = 0;
     for (size_t i = limbs.size(); i-- > 0;) {
-        unsigned __int128 cur = (rem << 64) | limbs[i];
+        uint128_t cur = (rem << 64) | limbs[i];
         limbs[i] = static_cast<uint64_t>(cur / divisor);
         rem = cur % divisor;
     }
@@ -190,20 +203,38 @@ BigInt::BigInt(const char* s) : signed_len_(0), storage_() {
     if (!s) {
         throw std::invalid_argument("Null pointer passed to BigInt");
     }
-    parse_decimal(std::string_view(s));
-}
-
-BigInt::BigInt(std::string_view sv) : signed_len_(0), storage_() {
-    parse_decimal(sv);
+    parse_decimal(s, std::strlen(s));
 }
 
 BigInt::BigInt(const std::string& s) : signed_len_(0), storage_() {
-    parse_decimal(std::string_view(s));
+    parse_decimal(s.data(), s.size());
+}
+
+BigInt::BigInt(const std::string& s, int base) : signed_len_(0), storage_() {
+    parse_radix(s.data(), s.size(), base);
+}
+
+BigInt::BigInt(const char* s, int base) : signed_len_(0), storage_() {
+    if (!s) {
+        throw std::invalid_argument("Null pointer passed to BigInt");
+    }
+    parse_radix(s, std::strlen(s), base);
+}
+
+#if __cplusplus >= 201703L
+BigInt::BigInt(std::string_view sv) : signed_len_(0), storage_() {
+    parse_decimal(sv.data(), sv.size());
 }
 
 BigInt::BigInt(std::string_view sv, int base) : signed_len_(0), storage_() {
-    parse_radix(sv, base);
+    parse_radix(sv.data(), sv.size(), base);
 }
+
+BigInt& BigInt::operator=(std::string_view sv) {
+    parse_decimal(sv.data(), sv.size());
+    return *this;
+}
+#endif
 
 BigInt& BigInt::operator=(const BigInt& other) {
     if (this != &other) {
@@ -237,51 +268,46 @@ BigInt& BigInt::operator=(const char* s) {
     if (!s) {
         throw std::invalid_argument("Null pointer assigned to BigInt");
     }
-    parse_decimal(std::string_view(s));
-    return *this;
-}
-
-BigInt& BigInt::operator=(std::string_view sv) {
-    parse_decimal(sv);
+    parse_decimal(s, std::strlen(s));
     return *this;
 }
 
 BigInt& BigInt::operator=(const std::string& s) {
-    parse_decimal(std::string_view(s));
+    parse_decimal(s.data(), s.size());
     return *this;
 }
 
-void BigInt::parse_decimal(std::string_view sv) {
-    if (sv.empty()) {
+void BigInt::parse_decimal(const char* data, size_t len) {
+    if (!data || len == 0) {
         throw std::invalid_argument("Empty string passed to BigInt");
     }
     size_t pos = 0;
     int sign = 1;
-    while (pos < sv.size() && (sv[pos] == '-' || sv[pos] == '+')) {
-        if (sv[pos] == '-') sign = -sign;
+    while (pos < len && (data[pos] == '-' || data[pos] == '+')) {
+        if (data[pos] == '-') sign = -sign;
         ++pos;
     }
-    if (pos >= sv.size()) {
+    if (pos >= len) {
         throw std::invalid_argument("Invalid BigInt string: no digits");
     }
-    for (size_t i = pos; i < sv.size(); ++i) {
-        if (sv[i] < '0' || sv[i] > '9') {
+    for (size_t i = pos; i < len; ++i) {
+        if (data[i] < '0' || data[i] > '9') {
             throw std::invalid_argument("Invalid digit in BigInt decimal string");
         }
     }
-    while (pos < sv.size() && sv[pos] == '0') {
+    while (pos < len && data[pos] == '0') {
         ++pos;
     }
-    if (pos == sv.size()) {
+    if (pos == len) {
         assign_limbs(1, nullptr, 0);
         return;
     }
 
-    size_t digits = sv.size() - pos;
+    size_t digits = len - pos;
     if (digits <= 19) {
         uint64_t val = 0;
-        for (size_t i = pos; i < sv.size(); ++i) {
-            val = val * 10 + static_cast<uint64_t>(sv[i] - '0');
+        for (size_t i = pos; i < len; ++i) {
+            val = val * 10 + static_cast<uint64_t>(data[i] - '0');
         }
         assign_limbs(sign, &val, 1);
         return;
@@ -295,17 +321,17 @@ void BigInt::parse_decimal(std::string_view sv) {
 
     uint64_t first_val = 0;
     for (size_t i = 0; i < first_len; ++i) {
-        first_val = first_val * 10 + static_cast<uint64_t>(sv[pos + i] - '0');
+        first_val = first_val * 10 + static_cast<uint64_t>(data[pos + i] - '0');
     }
     if (first_val != 0) {
         limbs.push_back(first_val);
     }
     pos += first_len;
 
-    while (pos < sv.size()) {
+    while (pos < len) {
         uint64_t chunk = 0;
         for (int i = 0; i < kDecChunkDigits; ++i) {
-            chunk = chunk * 10 + static_cast<uint64_t>(sv[pos + i] - '0');
+            chunk = chunk * 10 + static_cast<uint64_t>(data[pos + i] - '0');
         }
         mul_add_scalar(limbs, kDecChunkBase, chunk);
         pos += kDecChunkDigits;
@@ -313,36 +339,35 @@ void BigInt::parse_decimal(std::string_view sv) {
     assign_limbs(sign, limbs.data(), limbs.size());
 }
 
-void BigInt::parse_radix(std::string_view sv, int base) {
+void BigInt::parse_radix(const char* data, size_t len, int base) {
     if (base < 2 || base > 36) {
         throw std::invalid_argument("Radix must be in [2, 36]");
     }
-    if (sv.empty()) {
+    if (!data || len == 0) {
         throw std::invalid_argument("Empty string passed to BigInt");
     }
     size_t pos = 0;
     int sign = 1;
-    while (pos < sv.size() && (sv[pos] == '-' || sv[pos] == '+')) {
-        if (sv[pos] == '-') sign = -sign;
+    while (pos < len && (data[pos] == '-' || data[pos] == '+')) {
+        if (data[pos] == '-') sign = -sign;
         ++pos;
     }
-    if (base == 16 && pos + 2 <= sv.size() && sv[pos] == '0' &&
-        (sv[pos + 1] == 'x' || sv[pos + 1] == 'X')) {
+    if (base == 16 && pos + 2 <= len && data[pos] == '0' &&
+        (data[pos + 1] == 'x' || data[pos + 1] == 'X')) {
         pos += 2;
-    } else if (base == 2 && pos + 2 <= sv.size() && sv[pos] == '0' &&
-               (sv[pos + 1] == 'b' || sv[pos + 1] == 'B')) {
+    } else if (base == 2 && pos + 2 <= len && data[pos] == '0' &&
+               (data[pos + 1] == 'b' || data[pos + 1] == 'B')) {
         pos += 2;
     }
-    if (pos >= sv.size()) {
+    if (pos >= len) {
         throw std::invalid_argument("Invalid BigInt radix string: no digits");
     }
     if (base == 10) {
-        parse_decimal(sv);
+        parse_decimal(data, len);
         return;
     }
 
     std::vector<uint64_t> limbs;
-    // Group digits into chunks fitting in uint64_t
     uint64_t max_mul = 1;
     int chunk_digits = 0;
     while (max_mul <= UINT64_MAX / static_cast<uint64_t>(base)) {
@@ -353,8 +378,8 @@ void BigInt::parse_radix(std::string_view sv, int base) {
     uint64_t cur = 0;
     uint64_t cur_mul = 1;
     int count = 0;
-    for (size_t i = pos; i < sv.size(); ++i) {
-        int d = digit_val(sv[i]);
+    for (size_t i = pos; i < len; ++i) {
+        int d = digit_val(data[i]);
         if (d < 0 || d >= base) {
             throw std::invalid_argument("Invalid digit for base in BigInt");
         }
@@ -387,23 +412,17 @@ int BigInt::cmp_magnitude(const uint64_t* a, size_t alen,
     return 0;
 }
 
-std::strong_ordering operator<=>(const BigInt& lhs, const BigInt& rhs) noexcept {
-    int ls = lhs.sign();
+int BigInt::compare(const BigInt& rhs) const noexcept {
+    int ls = sign();
     int rs = rhs.sign();
     if (ls != rs) {
-        return ls <=> rs;
+        return ls < rs ? -1 : 1;
     }
     if (ls == 0) {
-        return std::strong_ordering::equal;
+        return 0;
     }
-    int c = BigInt::cmp_magnitude(lhs.limbs(), lhs.abs_len(), rhs.limbs(), rhs.abs_len());
-    if (c == 0) {
-        return std::strong_ordering::equal;
-    }
-    if (ls > 0) {
-        return c < 0 ? std::strong_ordering::less : std::strong_ordering::greater;
-    }
-    return c < 0 ? std::strong_ordering::greater : std::strong_ordering::less;
+    int c = cmp_magnitude(limbs(), abs_len(), rhs.limbs(), rhs.abs_len());
+    return (ls > 0) ? c : -c;
 }
 
 bool operator==(const BigInt& lhs, const BigInt& rhs) noexcept {
@@ -436,22 +455,22 @@ uint64_t BigInt::toUInt64() const noexcept {
 }
 
 #if defined(__SIZEOF_INT128__)
-__int128 BigInt::toInt128() const noexcept {
+int128_t BigInt::toInt128() const noexcept {
     if (signed_len_ == 0) return 0;
     const uint64_t* p = limbs();
-    unsigned __int128 mag = p[0];
+    uint128_t mag = p[0];
     if (abs_len() >= 2) {
-        mag |= (static_cast<unsigned __int128>(p[1]) << 64);
+        mag |= (static_cast<uint128_t>(p[1]) << 64);
     }
-    return signed_len_ < 0 ? static_cast<__int128>(0 - mag) : static_cast<__int128>(mag);
+    return signed_len_ < 0 ? static_cast<int128_t>(0 - mag) : static_cast<int128_t>(mag);
 }
 
-unsigned __int128 BigInt::toUInt128() const noexcept {
+uint128_t BigInt::toUInt128() const noexcept {
     if (signed_len_ == 0) return 0;
     const uint64_t* p = limbs();
-    unsigned __int128 mag = p[0];
+    uint128_t mag = p[0];
     if (abs_len() >= 2) {
-        mag |= (static_cast<unsigned __int128>(p[1]) << 64);
+        mag |= (static_cast<uint128_t>(p[1]) << 64);
     }
     return signed_len_ < 0 ? (0 - mag) : mag;
 }
@@ -462,7 +481,7 @@ double BigInt::toDouble() const noexcept {
     size_t len = abs_len();
     const uint64_t* p = limbs();
     double res = 0.0;
-    constexpr double kTwoPow64 = 18446744073709551616.0;
+    const double kTwoPow64 = 18446744073709551616.0;
     for (size_t i = len; i-- > 0;) {
         res = res * kTwoPow64 + static_cast<double>(p[i]);
     }
@@ -474,7 +493,7 @@ long double BigInt::toLongDouble() const noexcept {
     size_t len = abs_len();
     const uint64_t* p = limbs();
     long double res = 0.0L;
-    constexpr long double kTwoPow64 = 18446744073709551616.0L;
+    const long double kTwoPow64 = 18446744073709551616.0L;
     for (size_t i = len; i-- > 0;) {
         res = res * kTwoPow64 + static_cast<long double>(p[i]);
     }
@@ -492,7 +511,6 @@ std::string BigInt::toString(int base) const {
     const size_t len = abs_len();
     const uint64_t* p = limbs();
 
-    // Fast path for binary
     if (base == 2) {
         size_t bits = bitLength();
         std::string out;
@@ -510,15 +528,19 @@ std::string BigInt::toString(int base) const {
         return out;
     }
 
-    // Fast path for hexadecimal
     if (base == 16) {
-        static constexpr char kHex[] = "0123456789abcdef";
+        static const char kHex[] = "0123456789abcdef";
         std::string out;
         out.reserve(len * 16 + (neg ? 1 : 0));
         if (neg) out.push_back('-');
-        char buf[16];
-        auto [ptr, ec] = std::to_chars(buf, buf + 16, p[len - 1], 16);
-        out.append(buf, ptr);
+        uint64_t top = p[len - 1];
+        int nibbles = 16;
+        while (nibbles > 1 && ((top >> ((nibbles - 1) * 4)) & 0xFULL) == 0) {
+            --nibbles;
+        }
+        for (int k = nibbles - 1; k >= 0; --k) {
+            out.push_back(kHex[(top >> (k * 4)) & 0xFULL]);
+        }
         for (size_t i = len - 1; i-- > 0;) {
             uint64_t v = p[i];
             for (int shift = 60; shift >= 0; shift -= 4) {
@@ -528,13 +550,12 @@ std::string BigInt::toString(int base) const {
         return out;
     }
 
-    // Fast path for 1-limb decimal
     if (base == 10 && len == 1) {
         char buf[32];
-        char* start = buf;
-        if (neg) *start++ = '-';
-        auto [ptr, ec] = std::to_chars(start, buf + sizeof(buf), p[0]);
-        return std::string(buf, ptr);
+        size_t idx = 0;
+        if (neg) buf[idx++] = '-';
+        idx += u64_to_dec(p[0], buf + idx);
+        return std::string(buf, idx);
     }
 
     std::vector<uint64_t> tmp(p, p + len);
@@ -549,18 +570,17 @@ std::string BigInt::toString(int base) const {
         out.reserve(chunks.size() * kDecChunkDigits + (neg ? 1 : 0));
         if (neg) out.push_back('-');
         char buf[24];
-        auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), chunks.back());
-        out.append(buf, ptr);
+        size_t dlen = u64_to_dec(chunks.back(), buf);
+        out.append(buf, dlen);
         for (size_t i = chunks.size() - 1; i-- > 0;) {
-            auto [p2, ec2] = std::to_chars(buf, buf + sizeof(buf), chunks[i]);
-            size_t dlen = static_cast<size_t>(p2 - buf);
+            dlen = u64_to_dec(chunks[i], buf);
             out.append(kDecChunkDigits - dlen, '0');
             out.append(buf, dlen);
         }
         return out;
     }
 
-    static constexpr char kDigits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    static const char kDigits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
     std::string rev;
     while (!tmp.empty()) {
         uint64_t r = divmod_scalar_inplace(tmp, static_cast<uint64_t>(base));
@@ -631,8 +651,8 @@ std::ostream& operator<<(std::ostream& os, const BigInt& v) {
     }
     std::string s = v.toString(base);
     if (base == 16 && (flags & std::ios_base::uppercase)) {
-        for (char& ch : s) {
-            if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] >= 'a' && s[i] <= 'f') s[i] = static_cast<char>(s[i] - 'a' + 'A');
         }
     }
     return os << s;
@@ -646,7 +666,7 @@ std::istream& operator>>(std::istream& is, BigInt& v) {
             int base = 10;
             if (flags & std::ios_base::hex) base = 16;
             else if (flags & std::ios_base::oct) base = 8;
-            v = BigInt(std::string_view(s), base);
+            v = BigInt(s, base);
         } catch (...) {
             is.setstate(std::ios_base::failbit);
         }

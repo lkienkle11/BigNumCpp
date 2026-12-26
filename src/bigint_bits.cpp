@@ -53,7 +53,6 @@ size_t BigInt::trailingZeros() const noexcept {
 }
 
 BigInt BigInt::operator~() const {
-    // Infinite two's complement: ~x == -(x + 1)
     return -(*this + 1);
 }
 
@@ -107,7 +106,7 @@ BigInt operator&(const BigInt& lhs, const BigInt& rhs) {
     }
     uint64_t carry = 1;
     for (size_t i = 0; i < words.size(); ++i) {
-        unsigned __int128 sum = static_cast<unsigned __int128>(~words[i]) + carry;
+        uint128_t sum = static_cast<uint128_t>(~words[i]) + carry;
         words[i] = static_cast<uint64_t>(sum);
         carry = static_cast<uint64_t>(sum >> 64);
     }
@@ -143,7 +142,7 @@ BigInt operator|(const BigInt& lhs, const BigInt& rhs) {
     }
     uint64_t carry = 1;
     for (size_t i = 0; i < words.size(); ++i) {
-        unsigned __int128 sum = static_cast<unsigned __int128>(~words[i]) + carry;
+        uint128_t sum = static_cast<uint128_t>(~words[i]) + carry;
         words[i] = static_cast<uint64_t>(sum);
         carry = static_cast<uint64_t>(sum >> 64);
     }
@@ -179,7 +178,7 @@ BigInt operator^(const BigInt& lhs, const BigInt& rhs) {
     }
     uint64_t carry = 1;
     for (size_t i = 0; i < words.size(); ++i) {
-        unsigned __int128 sum = static_cast<unsigned __int128>(~words[i]) + carry;
+        uint128_t sum = static_cast<uint128_t>(~words[i]) + carry;
         words[i] = static_cast<uint64_t>(sum);
         carry = static_cast<uint64_t>(sum >> 64);
     }
@@ -229,8 +228,6 @@ BigInt operator>>(const BigInt& lhs, int64_t shift) {
     if (lhs.signed_len_ == 0 || shift == 0) {
         return lhs;
     }
-    // Arithmetic right shift in infinite two's complement:
-    // If x < 0, x >> k == -(((-x - 1) >> k) + 1)
     if (lhs.isNegative()) {
         BigInt m1 = (-lhs) - 1;
         return -((m1 >> shift) + 1);

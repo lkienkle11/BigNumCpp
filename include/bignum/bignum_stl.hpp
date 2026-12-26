@@ -7,7 +7,7 @@
 #include <limits>
 #include <string>
 
-#if __has_include(<format>)
+#if __cplusplus >= 202002L && __has_include(<format>)
 #include <format>
 #endif
 
@@ -18,10 +18,10 @@ inline std::string to_string(const BigDecimal& v) { return v.toString(); }
 
 namespace literals {
 inline BigInt operator""_bi(const char* s, size_t len) {
-    return BigInt(std::string_view(s, len));
+    return BigInt(std::string(s, len));
 }
 inline BigDecimal operator""_bd(const char* s, size_t len) {
-    return BigDecimal(std::string_view(s, len));
+    return BigDecimal(std::string(s, len));
 }
 } // namespace literals
 
@@ -83,7 +83,7 @@ public:
     static bignum::BigDecimal lowest() noexcept { return bignum::BigDecimal(0); }
 };
 
-#if defined(__cpp_lib_format) && __cpp_lib_format >= 202110L
+#if __cplusplus >= 202002L && defined(__cpp_lib_format) && __cpp_lib_format >= 202110L
 template <>
 struct formatter<bignum::BigInt> : formatter<std::string> {
     auto format(const bignum::BigInt& v, format_context& ctx) const {

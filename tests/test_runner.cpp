@@ -5,9 +5,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <random>
 #include <sstream>
@@ -46,15 +47,13 @@ uint64_t g_checks = 0;
         ++g_checks;                                                                             \
     } while (0)
 
-// Compile-time checks for primitive-like constexpr capability and minimal layout
+// Compile-time checks (valid in C++11 and all newer standards)
+static_assert(sizeof(BigInt) == 24, "BigInt size check");
+static_assert(sizeof(BigDecimal) == 32, "BigDecimal size check");
+#if __cplusplus >= 202002L
 constexpr BigInt kZero{};
-constexpr BigInt kFortyTwo(42);
-constexpr BigInt kNeg(-123456789012345LL);
-static_assert(sizeof(BigInt) == 24);
-static_assert(sizeof(BigDecimal) == 32);
-static_assert(kZero.isZero());
-static_assert(kFortyTwo.isPositive() && kFortyTwo.isEven());
-static_assert(kNeg.isNegative() && kNeg.isOdd());
+static_assert(kZero.isZero(), "constexpr zero check");
+#endif
 
 BigInt random_bigint(std::mt19937_64& rng, size_t max_limbs, bool allow_negative = true) {
     size_t len = (rng() % max_limbs) + 1;
@@ -63,7 +62,7 @@ BigInt random_bigint(std::mt19937_64& rng, size_t max_limbs, bool allow_negative
     if (allow_negative && (rng() & 1)) {
         hex.push_back('-');
     }
-    static constexpr char kHex[] = "0123456789abcdef";
+    static const char kHex[] = "0123456789abcdef";
     for (size_t i = 0; i < len * 16; ++i) {
         hex.push_back(kHex[rng() & 15]);
     }
@@ -74,6 +73,13 @@ BigDecimal random_bigdecimal(std::mt19937_64& rng, size_t max_limbs, int64_t max
     BigInt u = random_bigint(rng, max_limbs, true);
     int64_t s = static_cast<int64_t>(rng() % static_cast<uint64_t>(max_scale + 1));
     return BigDecimal(u, s);
+}
+
+std::string temp_dir_prefix() {
+    const char* tmp = std::getenv("TMPDIR");
+    std::string base = (tmp && tmp[0]) ? std::string(tmp) : std::string("/tmp");
+    if (!base.empty() && base.back() != '/') base.push_back('/');
+    return base;
 }
 
 void test_deterministic_edge_cases() {
@@ -145,17 +151,17 @@ void test_deterministic_edge_cases() {
     CHECK_THROWS(BigDecimal(1) / 0);
     CHECK_THROWS(BigDecimal(std::numeric_limits<double>::quiet_NaN()));
 
-    // Knuth Algorithm D corner cases (qhat == B or add-back)
+    // Knuth Algorithm D corner cases
     {
         BigInt n1 = (BigInt(1) << 192) - 1;
         BigInt d1 = (BigInt(1) << 128) - 1;
-        auto [q1, r1] = divmod(n1, d1);
-        CHECK(q1 * d1 + r1 == n1 && r1.abs() < d1.abs());
+        std::pair<BigInt, BigInt> qr1 = divmod(n1, d1);
+        CHECK(qr1.first * d1 + qr1.second == n1 && qr1.second.abs() < d1.abs());
 
         BigInt n2 = (BigInt(0x7fffffffffffffffULL) << 192) + (BigInt(1) << 64) - 1;
         BigInt d2 = (BigInt(0x7fffffffffffffffULL) << 64) + 0xffffffffffffffffULL;
-        auto [q2, r2] = divmod(n2, d2);
-        CHECK(q2 * d2 + r2 == n2 && r2.abs() < d2.abs());
+        std::pair<BigInt, BigInt> qr2 = divmod(n2, d2);
+        CHECK(qr2.first * d2 + qr2.second == n2 && qr2.second.abs() < d2.abs());
     }
 
     // Infinite two's complement bitwise semantics
@@ -193,12 +199,12 @@ void test_deterministic_edge_cases() {
     CHECK(reverse(BigInt("-12340")) == -4321);
     CHECK(isPalindrome(BigInt("123454321")));
     CHECK(!isPalindrome(BigInt("123456")));
-    CHECK(isPrime((BigInt(1) << 89) - 1));   // Mersenne prime M89
-    CHECK(isPrime((BigInt(1) << 107) - 1));  // Mersenne prime M107
-    CHECK(isPrime((BigInt(1) << 127) - 1));  // Mersenne prime M127
-    CHECK(!isPrime(BigInt(561)));            // Carmichael number
-    CHECK(!isPrime(BigInt(1729)));           // Carmichael number
-    CHECK(!isPrime(BigInt(41041)));          // Carmichael number
+    CHECK(isPrime((BigInt(1) << 89) - 1));
+    CHECK(isPrime((BigInt(1) << 107) - 1));
+    CHECK(isPrime((BigInt(1) << 127) - 1));
+    CHECK(!isPrime(BigInt(561)));
+    CHECK(!isPrime(BigInt(1729)));
+    CHECK(!isPrime(BigInt(41041)));
 
     // BigDecimal exactness, rounding modes, and cross-type interactions
     CHECK(BigDecimal(0.1) + BigDecimal(0.2) == BigDecimal("0.3"));
@@ -213,7 +219,8 @@ void test_deterministic_edge_cases() {
     CHECK((BigDecimal(1) / BigDecimal(8)) == BigDecimal("0.125"));
     CHECK(BigDecimal(1).divideExact(BigDecimal(8)) == BigDecimal("0.125"));
     CHECK_THROWS(BigDecimal(1).divideExact(BigDecimal(3)));
-    CHECK((BigDecimal("1.5") / BigDecimal("1e40")).toPlainString() == "0.00000000000000000000000000000000000000015");
+    CHECK((BigDecimal("1.5") / BigDecimal("1e40")).toPlainString() ==
+          "0.00000000000000000000000000000000000000015");
     CHECK(BigDecimal("2.5").setScale(0, RoundingMode::HALF_EVEN) == 2);
     CHECK(BigDecimal("3.5").setScale(0, RoundingMode::HALF_EVEN) == 4);
     CHECK(BigDecimal("2.5").setScale(0, RoundingMode::HALF_UP) == 3);
@@ -230,7 +237,11 @@ void test_deterministic_edge_cases() {
     CHECK(BigDecimal::fromExactBinaryFloat(0.5) == BigDecimal("0.5"));
 
     // STL, streams, C FILE*, and BigNumIO
-    std::vector<BigInt> vec = {BigInt(30), BigInt(-5), BigInt(10), BigInt(0)};
+    std::vector<BigInt> vec;
+    vec.push_back(BigInt(30));
+    vec.push_back(BigInt(-5));
+    vec.push_back(BigInt(10));
+    vec.push_back(BigInt(0));
     std::sort(vec.begin(), vec.end());
     CHECK(vec[0] == -5 && vec[1] == 0 && vec[2] == 10 && vec[3] == 30);
 
@@ -250,24 +261,28 @@ void test_deterministic_edge_cases() {
     oss << BigInt(255) << " " << std::hex << BigInt(255) << " " << std::dec << BigDecimal("12.34");
     CHECK(oss.str() == "255 ff 12.34");
 
-#if defined(__cpp_lib_format) && __cpp_lib_format >= 202110L
+#if __cplusplus >= 202002L && defined(__cpp_lib_format) && __cpp_lib_format >= 202110L
     CHECK(std::format("{}+{}", BigInt(123), BigDecimal("4.5")) == "123+4.5");
 #endif
 
-    // File & Binary I/O roundtrip
-    namespace fs = std::filesystem;
-    fs::path tmp_dir = fs::temp_directory_path() / "bignum_test_io";
-    fs::create_directories(tmp_dir);
-    std::string txt_file = (tmp_dir / "nums.txt").string();
-    std::string bin_int_file = (tmp_dir / "big.bin").string();
-    std::string bin_dec_file = (tmp_dir / "dec.bin").string();
+    // File & Binary I/O roundtrip (C++11 compatible paths)
+    std::string prefix = temp_dir_prefix();
+    std::string txt_file = prefix + "bignum_test_nums.txt";
+    std::string bin_int_file = prefix + "bignum_test_big.bin";
+    std::string bin_dec_file = prefix + "bignum_test_dec.bin";
+    std::string c_fp_file = prefix + "bignum_test_fprint.txt";
 
     BigInt huge = pow(BigInt(1234567), BigInt(20));
     BigDecimal hdec("98765432109876543210.000123456789");
-    CHECK(BigNumIO::writeLines(txt_file, std::vector<BigInt>{BigInt(1), huge, BigInt(-42)}));
+    std::vector<BigInt> lines_in;
+    lines_in.push_back(BigInt(1));
+    lines_in.push_back(huge);
+    lines_in.push_back(BigInt(-42));
+    CHECK(BigNumIO::writeLines(txt_file, lines_in));
     CHECK(BigNumIO::replaceLine(txt_file, 0, BigInt(999)));
-    auto read_lines = BigNumIO::readBigIntLines(txt_file);
-    CHECK(read_lines.size() == 3 && read_lines[0] == 999 && read_lines[1] == huge && read_lines[2] == -42);
+    std::vector<BigInt> read_lines = BigNumIO::readBigIntLines(txt_file);
+    CHECK(read_lines.size() == 3 && read_lines[0] == 999 && read_lines[1] == huge &&
+          read_lines[2] == -42);
 
     CHECK(BigNumIO::writeBinaryFile(bin_int_file, huge));
     CHECK(BigNumIO::readBigIntBinaryFile(bin_int_file) == huge);
@@ -278,43 +293,50 @@ void test_deterministic_edge_cases() {
     size_t flen = BigNumIO::formatToBuffer(cbuf, sizeof(cbuf), hdec);
     CHECK(flen == hdec.toString().size() && std::string(cbuf) == hdec.toString());
 
-    std::string c_fp_file = (tmp_dir / "c_fprint.txt").string();
     std::FILE* fp = std::fopen(c_fp_file.c_str(), "w");
     CHECK(fp != nullptr);
     CHECK(BigNumIO::fprint(fp, huge, "\n"));
     CHECK(BigNumIO::fprint(fp, hdec, "\n"));
     std::fclose(fp);
-    auto fp_lines = BigNumIO::readBigDecimalLines(c_fp_file);
+    std::vector<BigDecimal> fp_lines = BigNumIO::readBigDecimalLines(c_fp_file);
     CHECK(fp_lines.size() == 2 && fp_lines[0] == huge && fp_lines[1] == hdec);
+
+    std::remove(txt_file.c_str());
+    std::remove(bin_int_file.c_str());
+    std::remove(bin_dec_file.c_str());
+    std::remove(c_fp_file.c_str());
 
     // Very large unbalanced & balanced Karatsuba stress (up to ~3,800 decimal digits)
     BigInt big1 = pow(BigInt(123456789), BigInt(400));
     BigInt big2 = pow(BigInt(987654321), BigInt(120));
     BigInt prod = big1 * big2;
-    auto [kq, kr] = divmod(prod, big2);
-    CHECK(kq == big1 && kr.isZero());
-    auto [kq2, kr2] = divmod(prod + 12345, big1);
-    CHECK(kq2 == big2 && kr2 == 12345);
-
-    fs::remove_all(tmp_dir);
+    std::pair<BigInt, BigInt> kqr1 = divmod(prod, big2);
+    CHECK(kqr1.first == big1 && kqr1.second.isZero());
+    std::pair<BigInt, BigInt> kqr2 = divmod(prod + 12345, big1);
+    CHECK(kqr2.first == big2 && kqr2.second == 12345);
 }
 
+#if defined(__SIZEOF_INT128__)
 void test_128bit_hardware_oracle(std::mt19937_64& rng) {
-    auto gen_i128 = [&](bool small_bias) -> __int128 {
-        if (small_bias && (rng() % 4 == 0)) {
-            return static_cast<__int128>(static_cast<int64_t>(rng()));
-        }
-        // Keep within [-2^118, 2^118] so a + b and a - b don't overflow __int128
-        unsigned __int128 lo = rng();
-        unsigned __int128 hi = rng() & ((1ULL << 54) - 1);
-        __int128 v = static_cast<__int128>((hi << 64) | lo);
-        return (rng() & 1) ? -v : v;
-    };
-
-    // 30,000 randomized __int128 oracle checks
     for (int iter = 0; iter < 3000; ++iter) {
-        __int128 a = gen_i128(true);
-        __int128 b = gen_i128(true);
+        int128_t a = 0;
+        int128_t b = 0;
+        if (rng() % 4 == 0) {
+            a = static_cast<int128_t>(static_cast<int64_t>(rng()));
+        } else {
+            uint128_t lo = rng();
+            uint128_t hi = rng() & ((1ULL << 54) - 1);
+            int128_t v = static_cast<int128_t>((hi << 64) | lo);
+            a = (rng() & 1) ? -v : v;
+        }
+        if (rng() % 4 == 0) {
+            b = static_cast<int128_t>(static_cast<int64_t>(rng()));
+        } else {
+            uint128_t lo = rng();
+            uint128_t hi = rng() & ((1ULL << 54) - 1);
+            int128_t v = static_cast<int128_t>((hi << 64) | lo);
+            b = (rng() & 1) ? -v : v;
+        }
         if (b == 0) b = 1;
         BigInt ba(a);
         BigInt bb(b);
@@ -330,15 +352,14 @@ void test_128bit_hardware_oracle(std::mt19937_64& rng) {
         CHECK((ba < bb) == (a < b));
         CHECK((ba == bb) == (a == b));
 
-        // 64x64 -> 128 multiplication check
         int64_t s1 = static_cast<int64_t>(rng());
         int64_t s2 = static_cast<int64_t>(rng());
-        CHECK(BigInt(s1) * BigInt(s2) == BigInt(static_cast<__int128>(s1) * static_cast<__int128>(s2)));
+        CHECK(BigInt(s1) * BigInt(s2) == BigInt(static_cast<int128_t>(s1) * static_cast<int128_t>(s2)));
     }
 }
+#endif
 
 void test_large_bigint_invariants(std::mt19937_64& rng) {
-    // 40,000+ large multi-limb algebraic checks (including Karatsuba > 32 limbs)
     for (int iter = 0; iter < 5000; ++iter) {
         size_t limbs_a = (iter % 10 == 0) ? 48 : 10;
         size_t limbs_b = (iter % 10 == 0) ? 40 : 8;
@@ -354,25 +375,22 @@ void test_large_bigint_invariants(std::mt19937_64& rng) {
             CHECK(a * (b + c) == a * b + a * c);
         }
 
-        auto [q, r] = divmod(a, b);
-        CHECK(q * b + r == a);
-        CHECK(r.abs() < b.abs());
-        if (!r.isZero()) CHECK(r.sign() == a.sign());
+        std::pair<BigInt, BigInt> qr = divmod(a, b);
+        CHECK(qr.first * b + qr.second == a);
+        CHECK(qr.second.abs() < b.abs());
+        if (!qr.second.isZero()) CHECK(qr.second.sign() == a.sign());
 
-        // Bitwise identities
         CHECK(((a & b) | (a ^ b)) == (a | b));
         CHECK(~(a & b) == ((~a) | (~b)));
         int shift = static_cast<int>(rng() % 200);
         CHECK(((a << shift) >> shift) == a);
 
-        // Radix roundtrips
         if (iter % 8 == 0) {
             CHECK(BigInt(a.toString(10), 10) == a);
             CHECK(BigInt(a.toString(16), 16) == a);
             CHECK(BigInt(a.toString(2), 2) == a);
         }
 
-        // Sqrt & GCD on subset
         if (iter % 20 == 0) {
             BigInt pos_a = a.abs();
             BigInt s = sqrt(pos_a);
@@ -384,7 +402,6 @@ void test_large_bigint_invariants(std::mt19937_64& rng) {
 }
 
 void test_bigdecimal_invariants(std::mt19937_64& rng) {
-    // 25,000+ BigDecimal exactness & cross-type checks
     for (int iter = 0; iter < 5000; ++iter) {
         BigDecimal x = random_bigdecimal(rng, 4, 30);
         BigDecimal y = random_bigdecimal(rng, 4, 30);
@@ -411,19 +428,21 @@ void test_bigdecimal_invariants(std::mt19937_64& rng) {
 } // namespace
 
 int main() {
-    auto t0 = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     std::mt19937_64 rng(0xDEADBEEFCAFEBABEULL);
 
     test_deterministic_edge_cases();
+#if defined(__SIZEOF_INT128__)
     test_128bit_hardware_oracle(rng);
+#endif
     test_large_bigint_invariants(rng);
     test_bigdecimal_invariants(rng);
 
-    auto t1 = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
     std::cout << "===========================================\n";
-    std::cout << "ALL BIGNUM TESTS PASSED!\n";
+    std::cout << "ALL BIGNUM TESTS PASSED! (C++ standard: " << __cplusplus << ")\n";
     std::cout << "Total verified assertions/cases: " << g_checks << "\n";
     std::cout << "Elapsed time: " << ms << " ms\n";
     std::cout << "===========================================\n";

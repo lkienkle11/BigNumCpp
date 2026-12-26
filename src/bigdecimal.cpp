@@ -2,16 +2,24 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <istream>
 #include <ostream>
 #include <stdexcept>
 
+#if __cplusplus >= 201703L && __has_include(<charconv>)
+#include <charconv>
+#endif
+
 namespace bignum {
 
 static_assert(sizeof(BigDecimal) == 32, "BigDecimal must remain 32 bytes");
+
+int64_t BigDecimal::default_div_scale_ = 34;
+RoundingMode BigDecimal::default_rounding_ = RoundingMode::HALF_EVEN;
 
 void BigDecimal::setDefaultScale(int64_t scale) {
     if (scale < 0) {
@@ -20,17 +28,22 @@ void BigDecimal::setDefaultScale(int64_t scale) {
     default_div_scale_ = scale;
 }
 
+namespace {
+const int64_t kPow10CacheMax = 128;
+
+std::array<BigInt, kPow10CacheMax + 1> make_pow10_table() {
+    std::array<BigInt, kPow10CacheMax + 1> arr;
+    arr[0] = BigInt(1);
+    for (int64_t i = 1; i <= kPow10CacheMax; ++i) {
+        arr[static_cast<size_t>(i)] = arr[static_cast<size_t>(i - 1)] * 10;
+    }
+    return arr;
+}
+} // namespace
+
 const BigInt& BigDecimal::pow10_cached(int64_t n) {
-    static constexpr int64_t kCacheMax = 128;
-    static const auto kTable = []() {
-        std::array<BigInt, kCacheMax + 1> arr{};
-        arr[0] = BigInt(1);
-        for (int64_t i = 1; i <= kCacheMax; ++i) {
-            arr[static_cast<size_t>(i)] = arr[static_cast<size_t>(i - 1)] * 10;
-        }
-        return arr;
-    }();
-    if (n >= 0 && n <= kCacheMax) {
+    static const std::array<BigInt, kPow10CacheMax + 1> kTable = make_pow10_table();
+    if (n >= 0 && n <= kPow10CacheMax) {
         return kTable[static_cast<size_t>(n)];
     }
     thread_local BigInt dynamic_pow;
@@ -51,7 +64,9 @@ BigInt BigDecimal::round_div(const BigInt& num, const BigInt& den, RoundingMode 
     if (den <= 0) {
         throw std::invalid_argument("round_div denominator must be positive");
     }
-    auto [q, r] = divmod(num.abs(), den);
+    std::pair<BigInt, BigInt> qr = divmod(num.abs(), den);
+    BigInt& q = qr.first;
+    const BigInt& r = qr.second;
     if (r.isZero()) {
         return num.isNegative() ? -q : q;
     }
@@ -98,28 +113,28 @@ BigInt BigDecimal::round_div(const BigInt& num, const BigInt& den, RoundingMode 
     return neg ? -q : q;
 }
 
-void BigDecimal::parse_decimal_string(std::string_view sv) {
-    if (sv.empty()) {
+void BigDecimal::parse_decimal_string(const char* data, size_t len) {
+    if (!data || len == 0) {
         throw std::invalid_argument("Empty string passed to BigDecimal");
     }
     size_t pos = 0;
     bool neg = false;
-    if (sv[pos] == '-' || sv[pos] == '+') {
-        neg = (sv[pos] == '-');
+    if (data[pos] == '-' || data[pos] == '+') {
+        neg = (data[pos] == '-');
         ++pos;
     }
-    if (pos >= sv.size()) {
+    if (pos >= len) {
         throw std::invalid_argument("Invalid BigDecimal string");
     }
 
     std::string digits;
-    digits.reserve(sv.size());
+    digits.reserve(len);
     bool seen_dot = false;
     bool seen_digit = false;
     int64_t frac_digits = 0;
 
-    while (pos < sv.size() && sv[pos] != 'e' && sv[pos] != 'E') {
-        char ch = sv[pos++];
+    while (pos < len && data[pos] != 'e' && data[pos] != 'E') {
+        char ch = data[pos++];
         if (ch == '.') {
             if (seen_dot) {
                 throw std::invalid_argument("Multiple decimal points in BigDecimal");
@@ -141,15 +156,18 @@ void BigDecimal::parse_decimal_string(std::string_view sv) {
     }
 
     int64_t exp_val = 0;
-    if (pos < sv.size() && (sv[pos] == 'e' || sv[pos] == 'E')) {
+    if (pos < len && (data[pos] == 'e' || data[pos] == 'E')) {
         ++pos;
-        if (pos >= sv.size()) {
+        if (pos >= len) {
             throw std::invalid_argument("Invalid exponent in BigDecimal");
         }
-        auto [ptr, ec] = std::from_chars(sv.data() + pos, sv.data() + sv.size(), exp_val);
-        if (ec != std::errc() || ptr != sv.data() + sv.size()) {
+        std::string exp_str(data + pos, len - pos);
+        char* endptr = nullptr;
+        long long parsed = std::strtoll(exp_str.c_str(), &endptr, 10);
+        if (endptr != exp_str.c_str() + exp_str.size()) {
             throw std::invalid_argument("Malformed exponent in BigDecimal");
         }
+        exp_val = static_cast<int64_t>(parsed);
     }
 
     unscaled_ = BigInt(digits);
@@ -165,11 +183,14 @@ BigDecimal::BigDecimal(float v) : unscaled_(), scale_(0) {
         throw std::invalid_argument("Non-finite float passed to BigDecimal");
     }
     char buf[64];
-    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
-    if (ec != std::errc()) {
-        throw std::runtime_error("Failed to convert float to BigDecimal");
-    }
-    parse_decimal_string(std::string_view(buf, static_cast<size_t>(ptr - buf)));
+#if __cplusplus >= 201703L && __has_include(<charconv>)
+    auto r = std::to_chars(buf, buf + sizeof(buf), v);
+    parse_decimal_string(buf, static_cast<size_t>(r.ptr - buf));
+#else
+    int n = std::snprintf(buf, sizeof(buf), "%.7g", static_cast<double>(v));
+    if (n <= 0) throw std::runtime_error("Failed to format float");
+    parse_decimal_string(buf, static_cast<size_t>(n));
+#endif
 }
 
 BigDecimal::BigDecimal(double v) : unscaled_(), scale_(0) {
@@ -177,11 +198,14 @@ BigDecimal::BigDecimal(double v) : unscaled_(), scale_(0) {
         throw std::invalid_argument("Non-finite double passed to BigDecimal");
     }
     char buf[64];
-    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
-    if (ec != std::errc()) {
-        throw std::runtime_error("Failed to convert double to BigDecimal");
-    }
-    parse_decimal_string(std::string_view(buf, static_cast<size_t>(ptr - buf)));
+#if __cplusplus >= 201703L && __has_include(<charconv>)
+    auto r = std::to_chars(buf, buf + sizeof(buf), v);
+    parse_decimal_string(buf, static_cast<size_t>(r.ptr - buf));
+#else
+    int n = std::snprintf(buf, sizeof(buf), "%.15g", v);
+    if (n <= 0) throw std::runtime_error("Failed to format double");
+    parse_decimal_string(buf, static_cast<size_t>(n));
+#endif
 }
 
 BigDecimal::BigDecimal(long double v) : unscaled_(), scale_(0) {
@@ -189,27 +213,32 @@ BigDecimal::BigDecimal(long double v) : unscaled_(), scale_(0) {
         throw std::invalid_argument("Non-finite long double passed to BigDecimal");
     }
     char buf[128];
-    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
-    if (ec != std::errc()) {
-        throw std::runtime_error("Failed to convert long double to BigDecimal");
-    }
-    parse_decimal_string(std::string_view(buf, static_cast<size_t>(ptr - buf)));
+#if __cplusplus >= 201703L && __has_include(<charconv>)
+    auto r = std::to_chars(buf, buf + sizeof(buf), v);
+    parse_decimal_string(buf, static_cast<size_t>(r.ptr - buf));
+#else
+    int n = std::snprintf(buf, sizeof(buf), "%.18Lg", v);
+    if (n <= 0) throw std::runtime_error("Failed to format long double");
+    parse_decimal_string(buf, static_cast<size_t>(n));
+#endif
 }
 
 BigDecimal::BigDecimal(const char* s) : unscaled_(), scale_(0) {
     if (!s) {
         throw std::invalid_argument("Null pointer passed to BigDecimal");
     }
-    parse_decimal_string(std::string_view(s));
-}
-
-BigDecimal::BigDecimal(std::string_view sv) : unscaled_(), scale_(0) {
-    parse_decimal_string(sv);
+    parse_decimal_string(s, std::strlen(s));
 }
 
 BigDecimal::BigDecimal(const std::string& s) : unscaled_(), scale_(0) {
-    parse_decimal_string(std::string_view(s));
+    parse_decimal_string(s.data(), s.size());
 }
+
+#if __cplusplus >= 201703L
+BigDecimal::BigDecimal(std::string_view sv) : unscaled_(), scale_(0) {
+    parse_decimal_string(sv.data(), sv.size());
+}
+#endif
 
 BigDecimal BigDecimal::fromExactBinaryFloat(double v) {
     if (!std::isfinite(v)) {
@@ -218,7 +247,6 @@ BigDecimal BigDecimal::fromExactBinaryFloat(double v) {
     if (v == 0.0) return BigDecimal();
     int exp = 0;
     double frac = std::frexp(v, &exp);
-    // Normalize fraction to 53-bit signed integer
     int64_t mant = static_cast<int64_t>(std::ldexp(frac, 53));
     int e = exp - 53;
     while (mant != 0 && (mant & 1) == 0) {
@@ -241,7 +269,7 @@ BigDecimal BigDecimal::fromExactBinaryFloat(long double v) {
     int exp = 0;
     long double frac = std::frexp(v, &exp);
 #if defined(__SIZEOF_INT128__)
-    __int128 mant = static_cast<__int128>(std::ldexp(frac, 64));
+    int128_t mant = static_cast<int128_t>(std::ldexp(frac, 64));
     int e = exp - 64;
 #else
     int64_t mant = static_cast<int64_t>(std::ldexp(frac, 53));
@@ -316,19 +344,17 @@ BigInt BigDecimal::toBigInt() const {
 BigInt BigDecimal::toBigIntExact() const {
     if (unscaled_.isZero()) return BigInt(0);
     if (scale_ == 0) return unscaled_;
-    auto [q, r] = divmod(unscaled_, pow10_cached(scale_));
-    if (!r.isZero()) {
+    std::pair<BigInt, BigInt> qr = divmod(unscaled_, pow10_cached(scale_));
+    if (!qr.second.isZero()) {
         throw std::domain_error("Rounding necessary in toBigIntExact");
     }
-    return q;
+    return qr.first;
 }
 
 double BigDecimal::toDouble() const {
     if (unscaled_.isZero()) return 0.0;
     std::string s = toString();
-    double val = 0.0;
-    std::from_chars(s.data(), s.data() + s.size(), val);
-    return val;
+    return std::strtod(s.c_str(), nullptr);
 }
 
 long double BigDecimal::toLongDouble() const {
@@ -476,7 +502,6 @@ BigDecimal BigDecimal::divideExact(const BigDecimal& divisor) const {
         throw std::domain_error("BigDecimal division by zero");
     }
     if (isZero()) return BigDecimal();
-    // Exact decimal quotient exists iff reduced denominator is of form 2^a * 5^b
     BigInt num = unscaled_;
     BigInt den = divisor.unscaled_;
     if (den.isNegative()) {
@@ -561,24 +586,20 @@ BigDecimal& BigDecimal::operator%=(const BigDecimal& rhs) {
     return *this;
 }
 
-std::strong_ordering operator<=>(const BigDecimal& lhs, const BigDecimal& rhs) {
-    int ls = lhs.sign();
+int BigDecimal::compare(const BigDecimal& rhs) const {
+    int ls = sign();
     int rs = rhs.sign();
-    if (ls != rs) return ls <=> rs;
-    if (ls == 0) return std::strong_ordering::equal;
-    if (lhs.scale_ == rhs.scale_) {
-        return lhs.unscaled_ <=> rhs.unscaled_;
+    if (ls != rs) return ls < rs ? -1 : 1;
+    if (ls == 0) return 0;
+    if (scale_ == rhs.scale_) {
+        return unscaled_.compare(rhs.unscaled_);
     }
-    if (lhs.scale_ < rhs.scale_) {
-        BigInt scaled = lhs.unscaled_ * BigDecimal::pow10_cached(rhs.scale_ - lhs.scale_);
-        return scaled <=> rhs.unscaled_;
+    if (scale_ < rhs.scale_) {
+        BigInt scaled = unscaled_ * BigDecimal::pow10_cached(rhs.scale_ - scale_);
+        return scaled.compare(rhs.unscaled_);
     }
-    BigInt scaled = rhs.unscaled_ * BigDecimal::pow10_cached(lhs.scale_ - rhs.scale_);
-    return lhs.unscaled_ <=> scaled;
-}
-
-bool operator==(const BigDecimal& lhs, const BigDecimal& rhs) {
-    return (lhs <=> rhs) == std::strong_ordering::equal;
+    BigInt scaled = rhs.unscaled_ * BigDecimal::pow10_cached(scale_ - rhs.scale_);
+    return unscaled_.compare(scaled);
 }
 
 std::ostream& operator<<(std::ostream& os, const BigDecimal& v) {
@@ -589,7 +610,7 @@ std::istream& operator>>(std::istream& is, BigDecimal& v) {
     std::string s;
     if (is >> s) {
         try {
-            v = BigDecimal(std::string_view(s));
+            v = BigDecimal(s);
         } catch (...) {
             is.setstate(std::ios_base::failbit);
         }

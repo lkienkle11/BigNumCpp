@@ -1,8 +1,8 @@
 #include "bigint.hpp"
 
 #include <algorithm>
-#include <filesystem>
-#include <format>
+#include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -11,7 +11,11 @@
 #include <vector>
 
 int main() {
-    std::cout << "=== Native C++ BigInt & BigDecimal Interactive Playground ===\n";
+    std::cout << "=== Native C++ BigInt & BigDecimal Interactive Playground (C++"
+              << (__cplusplus >= 202002L ? "20+"
+                  : (__cplusplus >= 201703L ? "17"
+                     : (__cplusplus >= 201402L ? "14" : "11")))
+              << ") ===\n";
     std::cout << "sizeof(bigint) = " << sizeof(bigint)
               << " bytes, sizeof(bigdecimal) = " << sizeof(bigdecimal) << " bytes\n\n";
 
@@ -52,21 +56,33 @@ int main() {
     std::cout << "1 / 3 (default 34 digits) = " << (bigdecimal(1) / 3) << "\n";
     std::cout << "sqrt(2, 50 digits) = " << bignum::sqrt(bigdecimal(2), 50) << "\n\n";
 
-    // 5. C++ STL Containers, Streams, std::format & File I/O
-    std::vector<bigint> nums = {bigint(42), bigint(-100), a, bigint(7)};
+    // 5. C++ STL Containers, Streams & File I/O
+    std::vector<bigint> nums;
+    nums.push_back(bigint(42));
+    nums.push_back(bigint(-100));
+    nums.push_back(a);
+    nums.push_back(bigint(7));
     std::sort(nums.begin(), nums.end());
     std::unordered_map<bigint, std::string> lookup;
     lookup[a] = "huge_value";
 
-    std::cout << "[STL & Format & File I/O]\n";
-    std::cout << std::format("Sorted min={}, max={}, map[a]={}\n",
-                             nums.front(), nums.back(), lookup[a]);
+    std::cout << "[STL & Stream & File I/O]\n";
+    std::cout << "Sorted min=" << nums.front()
+              << ", max=" << nums.back()
+              << ", map[a]=" << lookup[a] << "\n";
 
-    std::string tmp_bin = (std::filesystem::temp_directory_path() / "demo_bigint.bin").string();
+#if __cplusplus >= 202002L && defined(__cpp_lib_format) && __cpp_lib_format >= 202110L
+    std::cout << std::format("std::format check: {} + {} = {}\n",
+                             bigint(100), bigdecimal("2.5"), bigint(100) + bigdecimal("2.5"));
+#endif
+
+    const char* tmp_env = std::getenv("TMPDIR");
+    std::string tmp_bin = ((tmp_env && tmp_env[0]) ? std::string(tmp_env) : std::string("/tmp/")) +
+                          "demo_bigint.bin";
     BigNumIO::writeBinaryFile(tmp_bin, a);
     bigint loaded = BigNumIO::readBigIntBinaryFile(tmp_bin);
     std::cout << "Binary file roundtrip match? " << ((loaded == a) ? "YES" : "NO") << "\n";
-    std::filesystem::remove(tmp_bin);
+    std::remove(tmp_bin.c_str());
 
     // 6. Interactive section: feel free to edit or test your own expressions!
     std::cout << "\nEnter two integers (or type Ctrl+D to exit) to test (+, -, *, /, %):\n> ";
