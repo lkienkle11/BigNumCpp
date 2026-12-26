@@ -676,9 +676,7 @@ BigDecimal sqrt(const BigDecimal& v, int64_t scale) {
     if (v.isZero()) return BigDecimal();
 
     int64_t work_scale = scale + 4;
-    int64_t shift = 2 * work_scale - v.scale();
-    BigInt scaled = (shift >= 0) ? (v.unscaledValue() * pow(BigInt(10), BigInt(shift)))
-                                 : (v.unscaledValue() / pow(BigInt(10), BigInt(-shift)));
+    BigInt scaled = v.setScale(2 * work_scale, RoundingMode::DOWN).unscaledValue();
     BigInt root = sqrt(scaled);
     return BigDecimal(std::move(root), work_scale).setScale(scale, RoundingMode::HALF_EVEN).stripTrailingZeros();
 }

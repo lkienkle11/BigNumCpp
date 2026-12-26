@@ -1,15 +1,30 @@
 #include "bignum/bignum_math.hpp"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 
 namespace bignum {
 
 namespace {
 
-BigInt pow10_big(int64_t n) {
-    if (n <= 0) return BigInt(1);
-    return pow(BigInt(10), BigInt(n));
+const BigInt& pow10_big(int64_t n) {
+    static const int64_t kCacheMax = 256;
+    struct TableHolder {
+        std::array<BigInt, 257> arr;
+        TableHolder() {
+            arr[0] = BigInt(1);
+            for (int64_t i = 1; i <= kCacheMax; ++i) {
+                arr[static_cast<size_t>(i)] = arr[static_cast<size_t>(i - 1)] * 10;
+            }
+        }
+    };
+    static const TableHolder kTable;
+    if (n <= 0) return kTable.arr[0];
+    if (n <= kCacheMax) return kTable.arr[static_cast<size_t>(n)];
+    thread_local BigInt dyn;
+    dyn = pow(BigInt(10), BigInt(n));
+    return dyn;
 }
 
 BigInt arctan_inv_scaled(int64_t q, const BigInt& one) {
@@ -78,8 +93,11 @@ BigDecimal ln10_cached(int64_t scale) {
 
 void sincos_reduced(const BigDecimal& r2, int64_t work_scale,
                     BigDecimal& out_sin, BigDecimal& out_cos) {
-    BigInt one = pow10_big(work_scale);
-    BigInt u = r2.setScale(work_scale, RoundingMode::HALF_EVEN).unscaledValue();
+    // 3 argument halvings: u = r2 / 8 => |u| < pi/32 < 0.1, so Taylor converges in ~7-8 terms
+    int64_t calc_scale = work_scale + 10;
+    BigInt one = pow10_big(calc_scale);
+    BigInt r2_scaled = r2.setScale(calc_scale, RoundingMode::HALF_EVEN).unscaledValue();
+    BigInt u = r2_scaled / 8;
     BigInt u2 = (u * u) / one;
 
     BigInt s_term = u;
@@ -102,8 +120,16 @@ void sincos_reduced(const BigDecimal& r2, int64_t work_scale,
         ++k;
     }
 
-    out_sin = BigDecimal(s_sum, work_scale);
-    out_cos = BigDecimal(c_sum, work_scale);
+    // 3 angle doublings: sin(2t) = 2*s*c, cos(2t) = c^2 - s^2
+    for (int step = 0; step < 3; ++step) {
+        BigInt s_next = ((s_sum * c_sum) * 2) / one;
+        BigInt c_next = (c_sum * c_sum - s_sum * s_sum) / one;
+        s_sum = std::move(s_next);
+        c_sum = std::move(c_next);
+    }
+
+    out_sin = BigDecimal(s_sum, calc_scale).setScale(work_scale, RoundingMode::HALF_EVEN);
+    out_cos = BigDecimal(c_sum, calc_scale).setScale(work_scale, RoundingMode::HALF_EVEN);
 }
 
 void sincos_impl(const BigDecimal& x, int64_t work_scale,
@@ -111,6 +137,11 @@ void sincos_impl(const BigDecimal& x, int64_t work_scale,
     if (x.isZero()) {
         out_sin = BigDecimal(0);
         out_cos = BigDecimal(1);
+        return;
+    }
+
+    if (x.abs() <= BigDecimal("0.4")) {
+        sincos_reduced(x, work_scale, out_sin, out_cos);
         return;
     }
 
@@ -127,7 +158,7 @@ void sincos_impl(const BigDecimal& x, int64_t work_scale,
         r = x - k * two_pi;
     }
 
-    BigDecimal half_pi = pi(work_scale + 16).divide(BigDecimal(2), work_scale + 16, RoundingMode::HALF_EVEN);
+    BigDecimal half_pi = (pi(work_scale + 16) * BigDecimal("0.5")).setScale(work_scale + 16, RoundingMode::HALF_EVEN);
     BigDecimal q_dec = r.divide(half_pi, 0, RoundingMode::HALF_EVEN);
     int q_int = static_cast<int>(q_dec.toBigInt().toInt64());
     BigDecimal r2 = r - q_dec * half_pi;
@@ -157,10 +188,10 @@ void sincos_impl(const BigDecimal& x, int64_t work_scale,
 }
 
 BigDecimal atan_unit_interval(const BigDecimal& x, int64_t work_scale) {
-    // x in [0, 1]. Reduce using atan(x) = 2 * atan(x / (1 + sqrt(1 + x^2))) until x <= 0.15
+    // x in [0, 1]. Reduce using atan(x) = 2 * atan(x / (1 + sqrt(1 + x^2))) until x <= 0.04
     BigDecimal u = x;
     int reductions = 0;
-    BigDecimal thresh("0.15");
+    BigDecimal thresh("0.04");
     while (u > thresh) {
         BigDecimal root = sqrt(BigDecimal(1) + u * u, work_scale + 8);
         u = u.divide(BigDecimal(1) + root, work_scale + 8, RoundingMode::HALF_EVEN);
@@ -184,11 +215,10 @@ BigDecimal atan_unit_interval(const BigDecimal& x, int64_t work_scale) {
         sub = !sub;
         ++k;
     }
-    BigDecimal res(sum, work_scale);
     if (reductions > 0) {
-        res *= BigInt(1) << reductions;
+        sum <<= reductions;
     }
-    return res;
+    return BigDecimal(sum, work_scale);
 }
 
 } // namespace
@@ -365,7 +395,7 @@ BigDecimal exp(const BigDecimal& x, int64_t scale) {
 
     int m = 0;
     BigDecimal u = x;
-    BigDecimal thresh("0.05");
+    BigDecimal thresh("0.002");
     while (u > thresh) {
         u = u * BigDecimal("0.5");
         ++m;
@@ -379,7 +409,7 @@ BigDecimal exp(const BigDecimal& x, int64_t scale) {
     BigInt sum = one;
     int64_t k = 1;
     while (!term.isZero()) {
-        term = (term * u_scaled) / (one * k);
+        term = ((term * u_scaled) / one) / k;
         if (term.isZero()) break;
         sum += term;
         ++k;

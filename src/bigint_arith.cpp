@@ -548,6 +548,237 @@ std::pair<BigInt, BigInt> BigInt::divmod_slow(const BigInt& lhs, const BigInt& r
     }
 
     // Single heap scratch for vn + un + q + rem
+    const size_t kBZThreshold = 48;
+    if (blen >= kBZThreshold && q_len >= kBZThreshold) {
+        // Burnikel-Ziegler Divide-and-Conquer division: O(n^1.585)
+        auto trim_len = [](const uint64_t* p, size_t l) -> size_t {
+            while (l > 0 && p[l - 1] == 0) --l;
+            return l;
+        };
+        auto cmp_raw = [](const uint64_t* x, size_t xl, const uint64_t* y, size_t yl) -> int {
+            while (xl > 0 && x[xl - 1] == 0) --xl;
+            while (yl > 0 && y[yl - 1] == 0) --yl;
+            if (xl != yl) return xl < yl ? -1 : 1;
+            for (size_t k = xl; k-- > 0;) {
+                if (x[k] != y[k]) return x[k] < y[k] ? -1 : 1;
+            }
+            return 0;
+        };
+
+        // Choose block size n = chunk * s >= blen with chunk <= kBZThreshold and s = 2^k
+        size_t s_pow = 1;
+        while ((blen + s_pow - 1) / s_pow > kBZThreshold) {
+            s_pow <<= 1;
+        }
+        size_t chunk = (blen + s_pow - 1) / s_pow;
+        size_t n_pad = chunk * s_pow; // >= blen, always even when s_pow >= 2
+
+        int clz = __builtin_clzll(b[blen - 1]);
+        size_t limb_pad = n_pad - blen; // prepend limb_pad zero limbs so B_norm has length n_pad with bit63(top)==1
+        size_t b_bits_shift = limb_pad * 64 + static_cast<size_t>(clz);
+        (void)b_bits_shift;
+
+        std::vector<uint64_t> B_norm(n_pad, 0);
+        if (clz == 0) {
+            std::memcpy(B_norm.data() + limb_pad, b, blen * sizeof(uint64_t));
+        } else {
+            int rshift = 64 - clz;
+            uint64_t carry = 0;
+            for (size_t i = 0; i < blen; ++i) {
+                B_norm[limb_pad + i] = (b[i] << clz) | carry;
+                carry = b[i] >> rshift;
+            }
+        }
+
+        size_t a_norm_len = alen + limb_pad + (clz > 0 ? 1 : 0);
+        std::vector<uint64_t> A_norm(a_norm_len, 0);
+        if (clz == 0) {
+            std::memcpy(A_norm.data() + limb_pad, a, alen * sizeof(uint64_t));
+        } else {
+            int rshift = 64 - clz;
+            uint64_t carry = 0;
+            for (size_t i = 0; i < alen; ++i) {
+                A_norm[limb_pad + i] = (a[i] << clz) | carry;
+                carry = a[i] >> rshift;
+            }
+            A_norm[limb_pad + alen] = carry;
+        }
+        size_t a_trim = trim_len(A_norm.data(), a_norm_len);
+
+        // Scratch for Karatsuba and iterative workspaces
+        std::vector<uint64_t> kscratch(n_pad * 10 + 512, 0);
+
+        struct BZHelper {
+            static size_t trim(const uint64_t* p, size_t l) noexcept {
+                while (l > 0 && p[l - 1] == 0) --l;
+                return l;
+            }
+            static int cmp(const uint64_t* x, size_t xl, const uint64_t* y, size_t yl) noexcept {
+                xl = trim(x, xl);
+                yl = trim(y, yl);
+                if (xl != yl) return xl < yl ? -1 : 1;
+                for (size_t k = xl; k-- > 0;) {
+                    if (x[k] != y[k]) return x[k] < y[k] ? -1 : 1;
+                }
+                return 0;
+            }
+            static void div_2n_1n(const uint64_t* A, size_t al,
+                                  const uint64_t* B, size_t nl,
+                                  uint64_t* Q, uint64_t* R,
+                                  uint64_t* ks) {
+                std::memset(Q, 0, nl * sizeof(uint64_t));
+                std::memset(R, 0, nl * sizeof(uint64_t));
+                al = trim(A, al);
+                if (cmp(A, al, B, nl) < 0) {
+                    if (al > 0) std::memcpy(R, A, al * sizeof(uint64_t));
+                    return;
+                }
+                if (nl <= 48 || (nl & 1U) != 0) {
+                    size_t ql = al - nl + 1;
+                    std::vector<uint64_t> arena(nl + (al + 1) + ql + nl, 0);
+                    uint64_t* vn = arena.data();
+                    uint64_t* un = vn + nl;
+                    uint64_t* qq = un + (al + 1);
+                    uint64_t* rr = qq + ql;
+                    knuth_divmod_core(A, al, B, nl, vn, un, qq, rr);
+                    std::memcpy(Q, qq, std::min(nl, ql) * sizeof(uint64_t));
+                    std::memcpy(R, rr, nl * sizeof(uint64_t));
+                    return;
+                }
+                size_t h = nl / 2;
+                std::vector<uint64_t> r1(nl, 0);
+                // Top step: [A3, A2, A1] / B -> Q[h..2h), r1[0..2h)
+                size_t hi_len = (al > h) ? std::min(3 * h, al - h) : 0;
+                div_3n_2n(A + h, hi_len, B, h, Q + h, r1.data(), ks);
+
+                // Bottom step: [r1, A0] / B -> Q[0..h), R[0..2h)
+                std::vector<uint64_t> z(3 * h, 0);
+                size_t lo_copy = std::min(h, al);
+                if (lo_copy > 0) std::memcpy(z.data(), A, lo_copy * sizeof(uint64_t));
+                std::memcpy(z.data() + h, r1.data(), nl * sizeof(uint64_t));
+                div_3n_2n(z.data(), 3 * h, B, h, Q, R, ks);
+            }
+
+            static void div_3n_2n(const uint64_t* A, size_t al,
+                                  const uint64_t* B, size_t h,
+                                  uint64_t* Q, uint64_t* R,
+                                  uint64_t* ks) {
+                // B has length 2*h = [B0, B1], A has length <= 3*h = [A0, A1, A2]
+                size_t nl = 2 * h;
+                std::memset(Q, 0, h * sizeof(uint64_t));
+                std::memset(R, 0, nl * sizeof(uint64_t));
+
+                const uint64_t* B0 = B;
+                const uint64_t* B1 = B + h;
+
+                std::vector<uint64_t> r1(h + 1, 0);
+                size_t top_len = (al > nl) ? std::min(h, al - nl) : 0;
+                size_t hi_len = (al > h) ? std::min(nl, al - h) : 0;
+
+                if (cmp(A + nl, top_len, B1, h) < 0) {
+                    div_2n_1n(A + h, hi_len, B1, h, Q, r1.data(), ks);
+                } else {
+                    std::memset(Q, 0xFF, h * sizeof(uint64_t));
+                    // r1 = [A2, A1] - (B1 << h) + B1 = A1 + B1 (since A2 == B1)
+                    // More generally: compute A_hi[0..h) + B1 into r1[0..h+1), plus (A2 - B1)*W^h
+                    uint128_t carry = 0;
+                    for (size_t i = 0; i < h; ++i) {
+                        uint64_t a1i = (h + i < al) ? A[h + i] : 0ULL;
+                        carry += static_cast<uint128_t>(a1i) + B1[i];
+                        r1[i] = static_cast<uint64_t>(carry);
+                        carry >>= 64;
+                    }
+                    r1[h] = static_cast<uint64_t>(carry);
+                }
+
+                std::vector<uint64_t> D(nl, 0);
+                mul_karatsuba_arena(Q, h, B0, h, D.data(), ks);
+
+                // R_full = (r1 << h) + A0, kept as R[0..2h) + r_top
+                size_t lo_copy = std::min(h, al);
+                if (lo_copy > 0) std::memcpy(R, A, lo_copy * sizeof(uint64_t));
+                std::memcpy(R + h, r1.data(), h * sizeof(uint64_t));
+                int64_t r_top = static_cast<int64_t>(r1[h]);
+
+                uint64_t borrow = 0;
+                for (size_t i = 0; i < nl; ++i) {
+                    uint64_t ri = R[i];
+                    uint64_t di = D[i];
+                    uint64_t d1 = ri - di;
+                    uint64_t b1 = (ri < di) ? 1ULL : 0ULL;
+                    uint64_t d2 = d1 - borrow;
+                    uint64_t b2 = (d1 < borrow) ? 1ULL : 0ULL;
+                    R[i] = d2;
+                    borrow = b1 | b2;
+                }
+                r_top -= static_cast<int64_t>(borrow);
+
+                while (r_top < 0) {
+                    // Decrement Q by 1
+                    for (size_t i = 0; i < h; ++i) {
+                        if (Q[i]-- != 0ULL) break;
+                    }
+                    uint128_t c = 0;
+                    for (size_t i = 0; i < nl; ++i) {
+                        c += static_cast<uint128_t>(R[i]) + B[i];
+                        R[i] = static_cast<uint64_t>(c);
+                        c >>= 64;
+                    }
+                    r_top += static_cast<int64_t>(c);
+                }
+            }
+        };
+
+        size_t t = std::max<size_t>(2, (a_trim + n_pad - 1) / n_pad);
+        size_t top_off = (t - 1) * n_pad;
+        size_t top_cnt = (a_trim > top_off) ? (a_trim - top_off) : 0;
+        if (cmp_raw(A_norm.data() + top_off, top_cnt, B_norm.data(), n_pad) >= 0) {
+            ++t;
+        }
+
+        std::vector<uint64_t> Q_full(t * n_pad, 0);
+        std::vector<uint64_t> Z(2 * n_pad, 0);
+        std::vector<uint64_t> R_blk(n_pad, 0);
+        std::vector<uint64_t> q_blk(n_pad, 0);
+
+        size_t rem_off = (t - 1) * n_pad;
+        if (a_trim > rem_off) {
+            std::memcpy(R_blk.data(), A_norm.data() + rem_off, (a_trim - rem_off) * sizeof(uint64_t));
+        }
+
+        for (size_t j = t - 1; j-- > 0;) {
+            std::memset(Z.data(), 0, 2 * n_pad * sizeof(uint64_t));
+            size_t blk_off = j * n_pad;
+            if (a_trim > blk_off) {
+                size_t cp = std::min(n_pad, a_trim - blk_off);
+                std::memcpy(Z.data(), A_norm.data() + blk_off, cp * sizeof(uint64_t));
+            }
+            std::memcpy(Z.data() + n_pad, R_blk.data(), n_pad * sizeof(uint64_t));
+            BZHelper::div_2n_1n(Z.data(), 2 * n_pad, B_norm.data(), n_pad, q_blk.data(), R_blk.data(), kscratch.data());
+            std::memcpy(Q_full.data() + blk_off, q_blk.data(), n_pad * sizeof(uint64_t));
+        }
+
+        // Un-normalize R_blk right by (limb_pad * 64 + clz) bits
+        std::vector<uint64_t> R_out(blen, 0);
+        if (clz == 0) {
+            std::memcpy(R_out.data(), R_blk.data() + limb_pad, blen * sizeof(uint64_t));
+        } else {
+            int lshift = 64 - clz;
+            uint64_t carry = 0;
+            for (size_t i = blen; i-- > 0;) {
+                R_out[i] = (R_blk[limb_pad + i] >> clz) | carry;
+                carry = R_blk[limb_pad + i] << lshift;
+            }
+        }
+
+        size_t q_trimmed = BZHelper::trim(Q_full.data(), Q_full.size());
+        size_t r_trimmed = BZHelper::trim(R_out.data(), blen);
+        BigInt q_res, r_res;
+        q_res.assign_limbs(q_sign, Q_full.data(), q_trimmed);
+        r_res.assign_limbs(r_sign, R_out.data(), r_trimmed);
+        return std::make_pair(std::move(q_res), std::move(r_res));
+    }
+
     size_t total = n + (alen + 1) + q_len + n;
     uint64_t* arena = new uint64_t[total];
     uint64_t* vn = arena;

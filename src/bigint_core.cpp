@@ -61,6 +61,43 @@ uint64_t divmod_scalar_inplace_raw(uint64_t* limbs, size_t& len, uint64_t diviso
     return static_cast<uint64_t>(rem);
 }
 
+// Cached powers of 10^(19 * 2^k) for O(M(N) log N) decimal parse & formatting without recomputing pow(10, ...)
+const BigInt& pow10_dec_ladder(size_t k) {
+    thread_local std::vector<BigInt> cache;
+    if (cache.empty()) {
+        cache.push_back(BigInt(kDecChunkBase));
+    }
+    while (cache.size() <= k) {
+        BigInt next = cache.back() * cache.back();
+        cache.push_back(std::move(next));
+    }
+    return cache[k];
+}
+
+void format_dec_dac(const BigInt& v, std::string& out, size_t pad_width) {
+    if (v.limbCount() <= 48) {
+        std::string leaf = v.toString(10);
+        if (leaf.size() < pad_width) {
+            out.append(pad_width - leaf.size(), '0');
+        }
+        out.append(leaf);
+        return;
+    }
+    // Find largest k such that pow10_dec_ladder(k)^2 > v (or pow10_dec_ladder(k) < v)
+    size_t k = 0;
+    while (k < 20) {
+        if (pow10_dec_ladder(k + 1) > v) {
+            break;
+        }
+        ++k;
+    }
+    size_t split_digits = static_cast<size_t>(kDecChunkDigits) * (static_cast<size_t>(1) << k);
+    std::pair<BigInt, BigInt> qr = divmod(v, pow10_dec_ladder(k));
+    size_t hi_pad = (pad_width > split_digits) ? (pad_width - split_digits) : 0;
+    format_dec_dac(qr.first, out, hi_pad);
+    format_dec_dac(qr.second, out, split_digits);
+}
+
 } // namespace
 
 void BigInt::ensure_capacity(size_t needed) {
@@ -325,13 +362,18 @@ void BigInt::parse_decimal(const char* data, size_t len) {
         return;
     }
 
-    // Divide-and-conquer decimal parsing for large strings (> 900 digits)
-    size_t half = digits / 2;
-    size_t hi_digits = digits - half;
+    // Divide-and-conquer decimal parsing for large strings (> 900 digits) using cached powers
+    size_t k = 0;
+    size_t chunk_digits = static_cast<size_t>(kDecChunkDigits);
+    while (chunk_digits * 2 < digits && k < 20) {
+        chunk_digits *= 2;
+        ++k;
+    }
+    size_t hi_digits = digits - chunk_digits;
     BigInt hi, lo;
     hi.parse_decimal(data + pos, hi_digits);
-    lo.parse_decimal(data + pos + hi_digits, half);
-    BigInt combined = hi * pow(BigInt(10), BigInt(static_cast<int64_t>(half))) + lo;
+    lo.parse_decimal(data + pos + hi_digits, chunk_digits);
+    BigInt combined = hi * pow10_dec_ladder(k) + lo;
     if (sign < 0 && !combined.isZero()) {
         combined = -combined;
     }
@@ -570,23 +612,13 @@ std::string BigInt::toString(int base) const {
         return out;
     }
 
-    // Divide-and-conquer decimal formatting for very large BigInts (> 48 limbs)
+    // Divide-and-conquer decimal formatting for very large BigInts (> 48 limbs) into a single buffer
     if (base == 10 && len > 48) {
-        uint64_t approx_digits = (static_cast<uint64_t>(bitLength()) * 30103ULL) / 100000ULL;
-        int64_t half = static_cast<int64_t>(approx_digits / 2);
-        if (half < 19) half = 19;
-        BigInt splitter = pow(BigInt(10), BigInt(half));
-        std::pair<BigInt, BigInt> qr = divmod(this->abs(), splitter);
-        std::string hi_s = qr.first.toString(10);
-        std::string lo_s = qr.second.toString(10);
+        uint64_t approx_digits = (static_cast<uint64_t>(bitLength()) * 30103ULL) / 100000ULL + 2ULL;
         std::string out;
-        out.reserve((neg ? 1 : 0) + hi_s.size() + static_cast<size_t>(half) + 2);
+        out.reserve(static_cast<size_t>(approx_digits) + (neg ? 1 : 0));
         if (neg) out.push_back('-');
-        out.append(hi_s);
-        if (lo_s.size() < static_cast<size_t>(half)) {
-            out.append(static_cast<size_t>(half) - lo_s.size(), '0');
-        }
-        out.append(lo_s);
+        format_dec_dac(this->abs(), out, 0);
         return out;
     }
 

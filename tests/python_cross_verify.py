@@ -272,6 +272,52 @@ int main() {
                       << bignum::log2(n, sc) << " "
                       << bignum::sqrt(n, sc) << " "
                       << bignum::cbrt(n) << "\n";
+        } else if (cmd == "MATH_EXTRA") {
+            std::string sx, sy, sbase, slo, shi;
+            int64_t kth, sc;
+            std::cin >> sx >> sy >> sbase >> slo >> shi >> kth >> sc;
+            BigDecimal x(sx), y(sy), b(sbase), lo(slo), hi(shi);
+            BigDecimal ip;
+            BigDecimal fp = bignum::modf(x, &ip);
+            std::cout << bignum::nthRoot(x.abs(), kth, sc) << " "
+                      << bignum::logwithbase(x.abs(), b, sc) << " "
+                      << bignum::cotan(x, sc) << " "
+                      << bignum::rint(x) << " "
+                      << ip << " " << fp << " "
+                      << bignum::copysign(x, y) << " "
+                      << (bignum::signbit(x) ? 1 : 0) << " "
+                      << bignum::fdim(x, y) << " "
+                      << bignum::fma(x, y, b) << " "
+                      << bignum::clamp(x, lo, hi) << " "
+                      << bignum::pi(sc) << " "
+                      << bignum::tau(sc) << " "
+                      << bignum::e_const(sc) << " "
+                      << bignum::phi(sc) << "\n";
+        } else if (cmd == "INT_MATH_ALL") {
+            std::string sa, sb, sm;
+            int64_t sc;
+            std::cin >> sa >> sb >> sm >> sc;
+            BigInt a(sa), b(sb), m(sm);
+            std::cout << bignum::tan(a, sc) << " "
+                      << bignum::cot(a, sc) << " "
+                      << bignum::sec(a, sc) << " "
+                      << bignum::csc(a, sc) << " "
+                      << bignum::atan(a, sc) << " "
+                      << bignum::acot(a, sc) << " "
+                      << bignum::sinh(b, sc) << " "
+                      << bignum::cosh(b, sc) << " "
+                      << bignum::tanh(b, sc) << " "
+                      << bignum::asinh(a, sc) << " "
+                      << bignum::exp(b, sc) << " "
+                      << bignum::exp2(b, sc) << " "
+                      << bignum::log(a.abs(), sc) << " "
+                      << bignum::log2_dec(a.abs(), sc) << " "
+                      << bignum::log10_dec(a.abs(), sc) << " "
+                      << bignum::hypot(a, b, sc) << " "
+                      << bignum::powMod(a.abs(), b.abs(), m) << " "
+                      << (bignum::isPrime(m) ? 1 : 0) << " "
+                      << bignum::fact(b.abs()) << " "
+                      << (bignum::isPalindrome(m) ? 1 : 0) << "\n";
         }
     }
     return 0;
@@ -686,7 +732,138 @@ def main() -> int:
 
             add_case("INT_MATH", f"{i}", f"INT_MATH {n} {sc_im}\n", check_im)
 
-        # Run single batched subprocess for all 10,900 scenarios
+        # ------------------------------------------------------------------
+        # 8. 500 MATH_EXTRA checks (nthRoot, logwithbase, cotan, rint, modf,
+        #    copysign, signbit, fdim, fma, clamp, pi, tau, e_const, phi)
+        # ------------------------------------------------------------------
+        e_ref = Decimal(1).exp()
+        phi_ref = (Decimal(1) + Decimal(5).sqrt()) / Decimal(2)
+        for i in range(500):
+            x_d = Decimal(rng.randint(-50000, 50000)) / Decimal(1000) + Decimal("0.173")
+            y_d = Decimal(rng.randint(-50000, 50000)) / Decimal(1000)
+            b_d = Decimal(rng.randint(15, 200)) / Decimal(10)
+            lo_d = Decimal("-12.5")
+            hi_d = Decimal("12.5")
+            kth = rng.randint(2, 9)
+            sc_x = 24
+
+            ax = abs(x_d)
+            e_nrt = (ax.ln() / Decimal(kth)).exp()
+            e_lwb = ax.ln() / b_d.ln()
+            es, ec = py_sin_cos(x_d)
+            if abs(es) < Decimal("1e-6"):
+                x_d += Decimal("0.23")
+                ax = abs(x_d)
+                e_nrt = (ax.ln() / Decimal(kth)).exp()
+                e_lwb = ax.ln() / b_d.ln()
+                es, ec = py_sin_cos(x_d)
+            e_cotan = ec / es
+            e_rint = x_d.to_integral_value(rounding=ROUND_HALF_EVEN)
+            e_ip = x_d.to_integral_value(rounding=ROUND_DOWN)
+            e_fp = x_d - e_ip
+            e_cs = ax if y_d >= 0 else -ax
+            e_sb = 1 if x_d < 0 else 0
+            e_fdim = (x_d - y_d) if x_d > y_d else Decimal(0)
+            e_fma = x_d * y_d + b_d
+            e_clamp = lo_d if x_d < lo_d else (hi_d if x_d > hi_d else x_d)
+
+            def check_extra(
+                got: str,
+                vals=(e_nrt, e_lwb, e_cotan, e_rint, e_ip, e_fp, e_cs, e_sb,
+                      e_fdim, e_fma, e_clamp, PI_140, TWO_PI_140, e_ref, phi_ref),
+            ) -> bool:
+                parts = got.split()
+                if len(parts) != 15:
+                    return False
+                (gnrt, glwb, gcot, grint, gip, gfp, gcs, gsb,
+                 gfdim, gfma, gclamp, gpi, gtau, ge, gphi) = [Decimal(p) if idx != 7 else int(p) for idx, p in enumerate(parts)]
+                if gsb != vals[7]:
+                    return False
+                if grint != vals[3] or gip != vals[4] or gfp != vals[5] or gcs != vals[6]:
+                    return False
+                if gfdim != vals[8] or gfma != vals[9] or gclamp != vals[10]:
+                    return False
+                for g, e in zip((gnrt, glwb, gcot, gpi, gtau, ge, gphi),
+                                (vals[0], vals[1], vals[2], vals[11], vals[12], vals[13], vals[14])):
+                    if not approx_rel_abs(g, e, Decimal("1e-20"), Decimal("1e-20")):
+                        return False
+                return True
+
+            add_case(
+                "MATH_EXTRA",
+                f"{i}",
+                f"MATH_EXTRA {x_d} {y_d} {b_d} {lo_d} {hi_d} {kth} {sc_x}\n",
+                check_extra,
+            )
+
+        # ------------------------------------------------------------------
+        # 9. 300 INT_MATH_ALL checks (remaining BigInt overloads + powMod + primes)
+        # ------------------------------------------------------------------
+        for i in range(300):
+            a = rng.randint(2, 10 ** 12) * rng.choice([-1, 1])
+            b = rng.randint(1, 20) * rng.choice([-1, 1])
+            m = rng.randint(3, 10 ** 9) | 1
+            sc_a = 20
+
+            da, db = Decimal(a), Decimal(b)
+            es, ec = py_sin_cos(da)
+            e_tan = es / ec
+            e_cot = ec / es
+            e_sec = Decimal(1) / ec
+            e_csc = Decimal(1) / es
+            e_atan = py_atan(da)
+            e_acot = py_atan(Decimal(1) / da) if a > 0 else (py_atan(Decimal(1) / da) + PI_140)
+            e_sh = (db.exp() - (-db).exp()) / Decimal(2)
+            e_ch = (db.exp() + (-db).exp()) / Decimal(2)
+            e_th = e_sh / e_ch
+            abs_a = abs(a)
+            d_abs_a = Decimal(abs_a)
+            e_ash = (da + (da * da + Decimal(1)).sqrt()).ln() if a >= 0 else -((-da + (da * da + Decimal(1)).sqrt()).ln())
+            e_exp = db.exp()
+            e_exp2 = (db * LN2_140).exp()
+            e_ln = d_abs_a.ln()
+            e_l2 = e_ln / LN2_140
+            e_l10 = d_abs_a.log10()
+            e_hyp = (da * da + db * db).sqrt()
+            e_pm = pow(abs_a, abs(b), m)
+
+            def is_prime_py(n: int) -> int:
+                if n < 2:
+                    return 0
+                if n in (2, 3):
+                    return 1
+                if n % 2 == 0 or n % 3 == 0:
+                    return 0
+                d = 5
+                while d * d <= n:
+                    if n % d == 0 or n % (d + 2) == 0:
+                        return 0
+                    d += 6
+                return 1
+
+            e_isp = is_prime_py(m)
+            e_fact = math.factorial(abs(b))
+            e_pal = 1 if str(m) == str(m)[::-1] else 0
+
+            def check_ima(
+                got: str,
+                decs=(e_tan, e_cot, e_sec, e_csc, e_atan, e_acot, e_sh, e_ch, e_th,
+                      e_ash, e_exp, e_exp2, e_ln, e_l2, e_l10, e_hyp),
+                ints=(e_pm, e_isp, e_fact, e_pal),
+            ) -> bool:
+                parts = got.split()
+                if len(parts) != 20:
+                    return False
+                for g_s, e in zip(parts[:16], decs):
+                    if not approx_rel_abs(Decimal(g_s), e, Decimal("1e-16"), Decimal("1e-16")):
+                        return False
+                if tuple(int(p) for p in parts[16:]) != ints:
+                    return False
+                return True
+
+            add_case("INT_MATH_ALL", f"{i}", f"INT_MATH_ALL {a} {b} {m} {sc_a}\n", check_ima)
+
+        # Run single batched subprocess for all scenarios
         proc = subprocess.run(
             [oracle_bin], input="".join(queries), text=True, capture_output=True, check=True
         )
